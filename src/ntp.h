@@ -64,4 +64,7 @@ inline uint8_t getNtpMode(uint8_t li_vn_mode) { return li_vn_mode & 0x07; }
  */
 void initNtpServer();
 
+/** Number of NTP responses sent since boot. */
+uint32_t getNtpResponseCount();
+
 #endif // NTP_H

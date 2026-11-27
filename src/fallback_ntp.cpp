@@ -25,6 +25,7 @@
 
 #include "config.h"
 #include "ntp.h"
+#include "settings.h"
 
 static FallbackState fbState = {};
 static portMUX_TYPE fbMux = portMUX_INITIALIZER_UNLOCKED;
@@ -185,7 +186,7 @@ static bool querySample(const sockaddr_in &server, const char *name,
 }
 
 /** Store an accepted sample as the new fallback anchor. */
-static void publishSample(const Sample &s) {
+static void publishSample(const Sample &s, uint8_t slot) {
   uint32_t usPerPps = getCrystalCalibration();
   if (usPerPps == 0) {
     usPerPps = 1000000; // no GPS calibration yet: assume a nominal crystal
@@ -207,6 +208,8 @@ static void publishSample(const Sample &s) {
   memcpy(next.refId, s.serverIp, 4);
   next.rootDelayUs = s.upRootDelayUs + s.delayUs;
   next.rootDispUs = s.upRootDispUs + s.delayUs / 2;
+  next.pathDelayUs = s.delayUs;
+  next.serverSlot = slot;
 
   portENTER_CRITICAL(&fbMux);
   fbState = next;
@@ -227,8 +230,24 @@ static void publishSample(const Sample &s) {
 }
 
 __attribute__((unused)) static void fallbackTask(void *) {
-  static const char *servers[] = FALLBACK_NTP_SERVERS;
-  const size_t nServers = sizeof(servers) / sizeof(servers[0]);
+  // Non-empty server slots from settings, keeping their slot numbers.
+  const Settings &cfg = settings();
+  const char *servers[SETTINGS_MAX_SERVERS];
+  uint8_t slots[SETTINGS_MAX_SERVERS];
+  size_t nServers = 0;
+  for (uint8_t i = 0; i < SETTINGS_MAX_SERVERS; i++) {
+    if (cfg.ntpServers[i][0] != '\0') {
+      servers[nServers] = cfg.ntpServers[i];
+      slots[nServers] = i;
+      nServers++;
+    }
+  }
+  if (nServers == 0) {
+    Serial.println(F("[FALLBACK] No upstream servers configured, fallback off"));
+    fbTask = NULL;
+    vTaskDelete(NULL);
+    return;
+  }
   size_t serverIdx = 0;
 
   bool everSynced = false;
@@ -249,8 +268,7 @@ __attribute__((unused)) static void fallbackTask(void *) {
     bool fallbackUsable = getFallbackStateAtomic(fs);
 
     int64_t interval =
-        (int64_t)(gpsGood ? FALLBACK_POLL_IDLE_S : FALLBACK_POLL_ACTIVE_S) *
-        1000000LL;
+        (int64_t)(gpsGood ? cfg.pollIdleS : cfg.pollActiveS) * 1000000LL;
     int64_t due = 0;
     if (lastAttemptUs != 0) {
       int64_t byInterval = everSynced ? lastSuccessUs + interval : 0;
@@ -323,7 +341,7 @@ __attribute__((unused)) static void fallbackTask(void *) {
     delayPos = (delayPos + 1) % DELAY_HISTORY;
     if (delayCount < DELAY_HISTORY) delayCount++;
 
-    publishSample(best);
+    publishSample(best, slots[serverIdx]);
     everSynced = true;
     lastSuccessUs = best.h4;
 
@@ -341,7 +359,7 @@ __attribute__((unused)) static void fallbackTask(void *) {
 
 void startFallbackNtp() {
 #if FALLBACK_NTP_ENABLED
-  if (fbTask != NULL) {
+  if (fbTask != NULL || !settings().fallbackEnabled) {
     return;
   }
   // Core 0, low priority: never competes with loop()'s UART service on core 1,
@@ -360,7 +378,7 @@ bool getFallbackStateAtomic(FallbackState &out) {
     return false;
   }
   int64_t age = esp_timer_get_time() - out.syncedAtUs;
-  if (age < 0 || age > (int64_t)FALLBACK_MAX_AGE_S * 1000000LL) {
+  if (age < 0 || age > (int64_t)settings().maxAgeS * 1000000LL) {
     out.time.valid = false;
     return false;
   }

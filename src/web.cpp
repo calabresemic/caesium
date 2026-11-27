@@ -1,0 +1,688 @@
+/**
+ * Settings web page.
+ *
+ *   GET  /             status + settings (or first-run password setup)
+ *   GET  /status.json  status snapshot (same JSON as MQTT state)
+ *   POST /setup        first run only: set the admin password
+ *   POST /save         validate, store, reboot
+ *   POST /reboot       reboot
+ *   POST /reset        factory reset, reboot
+ *
+ * Authentication is HTTP Basic, user "admin", password checked against a
+ * salted SHA-256 in NVS. Every POST also carries a per-boot random token,
+ * so another web page open in the same browser can't submit forms here.
+ * Basic auth is not encrypted: keep the page on a trusted/management VLAN.
+ */
+
+#include "web.h"
+
+#include <ETH.h>
+#include <WebServer.h>
+#include <mbedtls/base64.h>
+
+#include "config.h"
+#include "settings.h"
+#include "status.h"
+
+static WebServer server(80);
+static char csrfToken[33];
+static volatile int64_t rebootAtUs = 0; // 0 = no reboot pending
+
+// ---------------------------------------------------------------- helpers
+
+static String esc(const char *s) {
+  String o;
+  for (; *s; s++) {
+    switch (*s) {
+    case '&': o += F("&amp;"); break;
+    case '<': o += F("&lt;"); break;
+    case '>': o += F("&gt;"); break;
+    case '"': o += F("&quot;"); break;
+    case '\'': o += F("&#39;"); break;
+    default: o += *s;
+    }
+  }
+  return o;
+}
+
+static void copyStr(char *dst, size_t n, const String &src) {
+  strncpy(dst, src.c_str(), n - 1);
+  dst[n - 1] = '\0';
+}
+
+static void scheduleReboot(uint32_t ms) {
+  rebootAtUs = esp_timer_get_time() + (int64_t)ms * 1000;
+}
+
+static const char PAGE_HEAD[] PROGMEM = R"HTML(<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Caesium time server</title>
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--fg:#1d2330;--mute:#667085;--line:#e4e7ec;--acc:#2f6fdb;--ok:#13804b;--warn:#b54708;--bad:#b42318}
+@media (prefers-color-scheme:dark){:root{--bg:#111418;--card:#1a1f26;--fg:#e6e9ef;--mute:#98a2b3;--line:#2b323c;--acc:#6ea0ff;--ok:#47cd89;--warn:#fdb022;--bad:#f97066}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+main{max-width:760px;margin:0 auto;padding:20px 16px 48px}
+h1{font-size:22px;margin:0 0 4px}h2{font-size:15px;margin:0 0 12px;text-transform:uppercase;letter-spacing:.04em;color:var(--mute)}
+.sub{color:var(--mute);margin:0 0 18px}
+section{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px;margin:0 0 14px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}
+.k{font-size:12px;color:var(--mute)}.v{font-size:17px;font-weight:600;font-variant-numeric:tabular-nums}
+.ok{color:var(--ok)}.warn{color:var(--warn)}.bad{color:var(--bad)}
+label{display:block;font-size:13px;color:var(--mute);margin:10px 0 4px}
+input[type=text],input[type=password],input[type=number]{width:100%;padding:8px 10px;border:1px solid var(--line);border-radius:7px;background:var(--bg);color:var(--fg);font:inherit}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:0 12px}
+.chk{display:flex;gap:8px;align-items:center;margin:8px 0;color:var(--fg);font-size:15px}
+.hint{font-size:12px;color:var(--mute);margin:4px 0 0}
+button{font:inherit;padding:9px 16px;border-radius:7px;border:1px solid var(--acc);background:var(--acc);color:#fff;cursor:pointer}
+button.sec{background:transparent;color:var(--fg);border-color:var(--line)}button.danger{background:transparent;color:var(--bad);border-color:var(--bad)}
+.actions{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.msg{padding:10px 12px;border-radius:7px;margin:0 0 14px;border:1px solid var(--line)}
+.msg.err{border-color:var(--bad);color:var(--bad)}.msg.okm{border-color:var(--ok);color:var(--ok)}
+</style></head><body><main>
+)HTML";
+
+static const char PAGE_TAIL[] PROGMEM = "</main></body></html>";
+
+static void sendPage(int code, const String &body) {
+  String page;
+  page.reserve(strlen_P(PAGE_HEAD) + body.length() + 32);
+  page += FPSTR(PAGE_HEAD);
+  page += body;
+  page += FPSTR(PAGE_TAIL);
+  server.sendHeader(F("Cache-Control"), F("no-store"));
+  server.sendHeader(F("X-Frame-Options"), F("DENY"));
+  server.send(code, F("text/html; charset=utf-8"), page);
+}
+
+// ---------------------------------------------------------------- auth
+
+static bool authorized() {
+  const Settings &cfg = settings();
+  if (!adminPasswordSet(cfg)) {
+    return false;
+  }
+  String h = server.header(F("Authorization"));
+  if (!h.startsWith(F("Basic "))) {
+    return false;
+  }
+  String b64 = h.substring(6);
+  unsigned char decoded[160];
+  size_t outLen = 0;
+  if (mbedtls_base64_decode(decoded, sizeof(decoded) - 1, &outLen,
+                            (const unsigned char *)b64.c_str(),
+                            b64.length()) != 0) {
+    return false;
+  }
+  decoded[outLen] = '\0';
+  char *colon = strchr((char *)decoded, ':');
+  if (!colon) {
+    return false;
+  }
+  *colon = '\0';
+  bool ok = strcmp((char *)decoded, "admin") == 0 &&
+            checkAdminPassword(cfg, colon + 1);
+  memset(decoded, 0, sizeof(decoded));
+  return ok;
+}
+
+// Returns true if the request may proceed; otherwise has already responded.
+static bool requireAuth() {
+  if (!adminPasswordSet(settings())) {
+    server.sendHeader(F("Location"), F("/"));
+    server.send(303);
+    return false;
+  }
+  if (authorized()) {
+    return true;
+  }
+  if (server.hasHeader(F("Authorization"))) {
+    delay(1000); // slow down password guessing (this task only)
+  }
+  server.sendHeader(F("WWW-Authenticate"),
+                    F("Basic realm=\"Caesium (user: admin)\", charset=\"UTF-8\""));
+  server.send(401, F("text/plain"), F("Authentication required"));
+  return false;
+}
+
+static bool checkToken() {
+  if (server.arg(F("token")) == csrfToken) {
+    return true;
+  }
+  server.send(403, F("text/plain"),
+              F("Form expired (the board rebooted). Go back and reload."));
+  return false;
+}
+
+// ---------------------------------------------------------------- pages
+
+static void field(String &o, const char *label, const char *name,
+                  const char *value, const char *type = "text",
+                  const char *hint = nullptr, const char *extra = "") {
+  o += F("<label for=\"");
+  o += name;
+  o += F("\">");
+  o += label;
+  o += F("</label><input type=\"");
+  o += type;
+  o += F("\" id=\"");
+  o += name;
+  o += F("\" name=\"");
+  o += name;
+  o += F("\" value=\"");
+  o += esc(value);
+  o += F("\" ");
+  o += extra;
+  o += '>';
+  if (hint) {
+    o += F("<p class=\"hint\">");
+    o += hint;
+    o += F("</p>");
+  }
+}
+
+static void numField(String &o, const char *label, const char *name,
+                     uint32_t value, uint32_t min, uint32_t max,
+                     const char *hint = nullptr) {
+  char v[12], extra[48];
+  snprintf(v, sizeof(v), "%lu", (unsigned long)value);
+  snprintf(extra, sizeof(extra), "min=\"%lu\" max=\"%lu\" required",
+           (unsigned long)min, (unsigned long)max);
+  field(o, label, name, v, "number", hint, extra);
+}
+
+static void check(String &o, const char *label, const char *name, bool on,
+                  const char *extra = "") {
+  o += F("<label class=\"chk\"><input type=\"checkbox\" name=\"");
+  o += name;
+  o += F("\" value=\"1\" ");
+  if (on) o += F("checked ");
+  o += extra;
+  o += '>';
+  o += label;
+  o += F("</label>");
+}
+
+static void hiddenToken(String &o) {
+  o += F("<input type=\"hidden\" name=\"token\" value=\"");
+  o += csrfToken;
+  o += F("\">");
+}
+
+static void handleSetupPage(const char *error) {
+  String o;
+  o += F("<h1>Caesium time server</h1><p class=\"sub\">First-time setup</p>");
+  if (error) {
+    o += F("<div class=\"msg err\">");
+    o += error;
+    o += F("</div>");
+  }
+  o += F("<section><h2>Set an admin password</h2>"
+         "<p>This protects the settings page. You'll sign in as "
+         "<b>admin</b> with this password.</p>"
+         "<form method=\"post\" action=\"/setup\">");
+  hiddenToken(o);
+  field(o, "Password (at least 8 characters)", "pw", "", "password", nullptr,
+        "minlength=\"8\" maxlength=\"63\" required autocomplete=\"new-password\"");
+  field(o, "Confirm password", "pw2", "", "password", nullptr,
+        "minlength=\"8\" maxlength=\"63\" required autocomplete=\"new-password\"");
+  o += F("<p></p><button type=\"submit\">Set password</button></form></section>");
+  sendPage(error ? 400 : 200, o);
+}
+
+static void renderMain(const char *message, bool isError,
+                       const Settings &shown) {
+  String o;
+  o.reserve(9000);
+  o += F("<h1>Caesium time server</h1><p class=\"sub\">");
+  o += esc(shown.hostname);
+  o += F(" &middot; ");
+  o += ETH.localIP().toString();
+  o += F("</p>");
+  if (message) {
+    o += isError ? F("<div class=\"msg err\">") : F("<div class=\"msg okm\">");
+    o += message;
+    o += F("</div>");
+  }
+
+  // Status (filled and refreshed by the script at the bottom)
+  o += F("<section><h2>Status</h2><div class=\"grid\">"
+         "<div><div class=\"k\">Serving</div><div class=\"v\" id=\"s_src\">&hellip;</div></div>"
+         "<div><div class=\"k\">Stratum</div><div class=\"v\" id=\"s_str\">&hellip;</div></div>"
+         "<div><div class=\"k\">GPS</div><div class=\"v\" id=\"s_gps\">&hellip;</div></div>"
+         "<div><div class=\"k\">Internet upstream</div><div class=\"v\" id=\"s_up\">&hellip;</div></div>"
+         "<div><div class=\"k\">MQTT</div><div class=\"v\" id=\"s_mqtt\">&hellip;</div></div>"
+         "<div><div class=\"k\">NTP replies / uptime</div><div class=\"v\" id=\"s_up2\">&hellip;</div></div>"
+         "</div></section>");
+
+  o += F("<form method=\"post\" action=\"/save\" autocomplete=\"off\">");
+  hiddenToken(o);
+
+  // Network
+  o += F("<section><h2>Network</h2>");
+  field(o, "Hostname", "hostname", shown.hostname, "text",
+        "Sent to your DHCP server. Letters, digits and hyphens.",
+        "maxlength=\"31\" required");
+  check(o, "Get an address automatically (DHCP)", "dhcp", shown.dhcp,
+        "id=\"dhcp\" onchange=\"ipToggle()\"");
+  o += F("<div id=\"ipbox\"><div class=\"row\"><div>");
+  field(o, "IP address", "ip", shown.ip, "text", nullptr,
+        "placeholder=\"10.10.123.123\"");
+  o += F("</div><div>");
+  field(o, "Subnet mask", "subnet", shown.subnet, "text", nullptr,
+        "placeholder=\"255.255.255.0\"");
+  o += F("</div><div>");
+  field(o, "Gateway", "gateway", shown.gateway);
+  o += F("</div><div>");
+  field(o, "DNS server", "dns1", shown.dns1, "text",
+        "Blank = use the gateway.");
+  o += F("</div><div>");
+  field(o, "Second DNS server (optional)", "dns2", shown.dns2);
+  o += F("</div></div></div></section>");
+
+  // GPS
+  o += F("<section><h2>GPS</h2>");
+  check(o, "GPS module attached", "gps", shown.gpsEnabled);
+  o += F("<p class=\"hint\">Off: the board doesn't look for a GPS module and "
+         "serves internet time only.</p></section>");
+
+  // Upstream NTP
+  o += F("<section><h2>Internet NTP fallback</h2>");
+  check(o, "Use internet NTP when GPS isn't available", "fb",
+        shown.fallbackEnabled);
+  for (int i = 0; i < SETTINGS_MAX_SERVERS; i++) {
+    char lbl[24], nm[16];
+    snprintf(lbl, sizeof(lbl), "Server %d", i + 1);
+    snprintf(nm, sizeof(nm), "ntp%d", i);
+    field(o, lbl, nm, shown.ntpServers[i], "text",
+          i == SETTINGS_MAX_SERVERS - 1
+              ? "Hostnames or IPv4, tried in turn. Blank slots are skipped. "
+                "Avoid leap-smearing servers such as time.google.com."
+              : nullptr,
+          "maxlength=\"63\"");
+  }
+  o += F("<div class=\"row\"><div>");
+  numField(o, "Poll interval when serving (s)", "pa", shown.pollActiveS, 16,
+           3600);
+  o += F("</div><div>");
+  numField(o, "Poll interval on standby (s)", "pi", shown.pollIdleS, 64, 36000,
+           "While GPS is serving.");
+  o += F("</div></div>");
+  numField(o, "Stop serving internet time after (s) without a new sample",
+           "ma", shown.maxAgeS, 60, 86400);
+  o += F("</section>");
+
+  // MQTT
+  o += F("<section><h2>MQTT</h2>");
+  check(o, "Publish status to an MQTT broker", "mq", shown.mqttEnabled);
+  o += F("<div class=\"row\"><div>");
+  field(o, "Broker address", "mh", shown.mqttHost, "text", nullptr,
+        "maxlength=\"63\"");
+  o += F("</div><div>");
+  numField(o, "Port", "mp", shown.mqttPort, 1, 65535);
+  o += F("</div><div>");
+  field(o, "Username (optional)", "mu", shown.mqttUser, "text", nullptr,
+        "maxlength=\"63\"");
+  o += F("</div><div>");
+  field(o, "Password", "mw", "", "password",
+        shown.mqttPass[0] ? "Saved. Leave blank to keep it." : "Optional.",
+        "maxlength=\"63\" autocomplete=\"new-password\"");
+  if (shown.mqttPass[0]) {
+    check(o, "Clear saved password", "mwc", false);
+  }
+  o += F("</div></div>");
+  field(o, "Base topic", "mt", shown.mqttTopic, "text",
+        "State is published to &lt;base&gt;/state, availability to "
+        "&lt;base&gt;/availability.",
+        "maxlength=\"47\"");
+  check(o, "Home Assistant discovery", "ha", shown.haDiscovery);
+  field(o, "Discovery prefix", "hp", shown.haPrefix, "text", nullptr,
+        "maxlength=\"31\"");
+  o += F("</section>");
+
+  // Admin
+  o += F("<section><h2>Admin password</h2>");
+  field(o, "New password (leave blank to keep the current one)", "np", "",
+        "password", nullptr,
+        "minlength=\"8\" maxlength=\"63\" autocomplete=\"new-password\"");
+  o += F("</section>");
+
+  o += F("<section class=\"actions\"><button type=\"submit\">Save and "
+         "reboot</button><span class=\"hint\">NTP service pauses for a few "
+         "seconds while the board restarts.</span></section></form>");
+
+  // Maintenance
+  o += F("<section><h2>Maintenance</h2><div class=\"actions\">"
+         "<form method=\"post\" action=\"/reboot\">");
+  hiddenToken(o);
+  o += F("<button class=\"sec\" type=\"submit\">Reboot</button></form>"
+         "<form method=\"post\" action=\"/reset\" onsubmit=\"return "
+         "confirm('Erase all settings, including the admin password, and "
+         "reboot with defaults?')\">");
+  hiddenToken(o);
+  o += F("<button class=\"danger\" type=\"submit\">Factory reset</button>"
+         "</form></div><p class=\"hint\">Locked out? Connect USB at 115200 "
+         "baud and type <code>factory-reset</code>.</p></section>");
+
+  o += F(R"JS(<script>
+function ipToggle(){document.getElementById('ipbox').style.display=document.getElementById('dhcp').checked?'none':'block'}
+ipToggle();
+function set(id,t,c){var e=document.getElementById(id);e.textContent=t;e.className='v'+(c?' '+c:'')}
+function poll(){fetch('/status.json',{cache:'no-store'}).then(r=>r.json()).then(s=>{
+set('s_src',{gps:'GPS',internet:'Internet',unsynchronized:'Not synced'}[s.source]||s.source,s.source=='gps'?'ok':s.source=='internet'?'warn':'bad');
+set('s_str',s.stratum?String(s.stratum):'—');
+set('s_gps',!s.gps_enabled?'Off':!s.gps_detected?'Not detected':s.gps_locked?'Locked, '+s.gps_satellites+' sats':s.gps_fix+', '+s.gps_satellites+' sats',s.gps_locked?'ok':s.gps_enabled?'warn':'');
+set('s_up',!s.fallback_enabled?'Off':s.fallback_valid?s.upstream+' ('+s.upstream_delay_ms+' ms)':'No sample yet',s.fallback_valid?'':'warn');
+set('s_mqtt',!s.mqtt_enabled?'Off':s.mqtt_connected?'Connected':'Not connected',s.mqtt_enabled?(s.mqtt_connected?'ok':'bad'):'');
+var u=s.uptime_s,d=Math.floor(u/86400),h=Math.floor(u%86400/3600),m=Math.floor(u%3600/60);
+set('s_up2',s.ntp_responses+' / '+(d?d+'d ':'')+h+'h '+m+'m');
+}).catch(()=>{})}
+poll();setInterval(poll,5000);
+</script>)JS");
+
+  sendPage(isError ? 400 : 200, o);
+}
+
+static void handleRoot() {
+  if (!adminPasswordSet(settings())) {
+    handleSetupPage(nullptr);
+    return;
+  }
+  if (!requireAuth()) return;
+  renderMain(nullptr, false, settings());
+}
+
+static void handleStatus() {
+  if (!requireAuth()) return;
+  DeviceStatus st;
+  getDeviceStatus(st);
+  server.sendHeader(F("Cache-Control"), F("no-store"));
+  server.send(200, F("application/json"), deviceStatusJson(st));
+}
+
+static void handleSetup() {
+  if (adminPasswordSet(settings())) {
+    server.send(403, F("text/plain"), F("Already set up"));
+    return;
+  }
+  if (!checkToken()) return;
+  String pw = server.arg(F("pw"));
+  if (pw.length() < 8 || pw.length() > 63) {
+    handleSetupPage("Use 8 to 63 characters.");
+    return;
+  }
+  if (pw != server.arg(F("pw2"))) {
+    handleSetupPage("The passwords don't match.");
+    return;
+  }
+  Settings s = settings();
+  setAdminPassword(s, pw.c_str());
+  if (!saveSettings(s)) {
+    handleSetupPage("Couldn't save to flash. Try again.");
+    return;
+  }
+  applyAdminPassword(s);
+  Serial.println(F("[WEB] Admin password set"));
+  server.sendHeader(F("Location"), F("/"));
+  server.send(303);
+}
+
+// ---------------------------------------------------------------- validation
+
+static bool validHostname(const String &h) {
+  if (h.length() < 1 || h.length() > 31) return false;
+  if (h[0] == '-' || h[h.length() - 1] == '-') return false;
+  for (char c : h) {
+    if (!isalnum((unsigned char)c) && c != '-') return false;
+  }
+  return true;
+}
+
+static bool validHost(const String &h) { // hostname or IPv4, may be empty
+  if (h.length() > 63) return false;
+  for (char c : h) {
+    if (!isalnum((unsigned char)c) && c != '-' && c != '.') return false;
+  }
+  return true;
+}
+
+static bool validTopic(const String &t, size_t maxLen) {
+  if (t.length() < 1 || t.length() > maxLen) return false;
+  if (t[0] == '/' || t[t.length() - 1] == '/') return false;
+  for (char c : t) {
+    if (c == '+' || c == '#' || c == ' ' || (uint8_t)c < 0x21) return false;
+  }
+  return true;
+}
+
+static bool validIp(const String &s) {
+  IPAddress a;
+  return a.fromString(s);
+}
+
+static bool validMask(const String &s) {
+  IPAddress a;
+  if (!a.fromString(s)) return false;
+  uint32_t m = ((uint32_t)a[0] << 24) | ((uint32_t)a[1] << 16) |
+               ((uint32_t)a[2] << 8) | a[3];
+  return m != 0 && ((~m + 1) & ~m) == 0; // contiguous ones, then zeros
+}
+
+static bool numArg(const char *name, uint32_t min, uint32_t max,
+                   uint32_t &out) {
+  String v = server.arg(name);
+  v.trim();
+  if (v.length() == 0 || v.length() > 10) return false;
+  for (char c : v) {
+    if (!isdigit((unsigned char)c)) return false;
+  }
+  unsigned long n = strtoul(v.c_str(), nullptr, 10);
+  if (n < min || n > max) return false;
+  out = n;
+  return true;
+}
+
+static String trimmedArg(const char *name) {
+  String v = server.arg(name);
+  v.trim();
+  return v;
+}
+
+static void handleSave() {
+  if (!requireAuth() || !checkToken()) return;
+
+  Settings s = settings();
+  String err;
+
+  String host = trimmedArg("hostname");
+  if (!validHostname(host)) err += F("Hostname: letters, digits and hyphens only, up to 31.<br>");
+  copyStr(s.hostname, sizeof(s.hostname), host);
+
+  s.dhcp = server.hasArg(F("dhcp"));
+  String ip = trimmedArg("ip"), mask = trimmedArg("subnet"),
+         gw = trimmedArg("gateway"), d1 = trimmedArg("dns1"),
+         d2 = trimmedArg("dns2");
+  if (!s.dhcp) {
+    if (!validIp(ip)) err += F("IP address isn't valid.<br>");
+    if (!validMask(mask)) err += F("Subnet mask isn't valid.<br>");
+    if (!validIp(gw)) err += F("Gateway isn't valid.<br>");
+    if (d1.length() && !validIp(d1)) err += F("DNS server isn't valid.<br>");
+    if (d2.length() && !validIp(d2)) err += F("Second DNS server isn't valid.<br>");
+  }
+  copyStr(s.ip, sizeof(s.ip), ip);
+  copyStr(s.subnet, sizeof(s.subnet), mask);
+  copyStr(s.gateway, sizeof(s.gateway), gw);
+  copyStr(s.dns1, sizeof(s.dns1), d1);
+  copyStr(s.dns2, sizeof(s.dns2), d2);
+
+  s.gpsEnabled = server.hasArg(F("gps"));
+
+  s.fallbackEnabled = server.hasArg(F("fb"));
+  int servers = 0;
+  for (int i = 0; i < SETTINGS_MAX_SERVERS; i++) {
+    char nm[16];
+    snprintf(nm, sizeof(nm), "ntp%d", i);
+    String v = trimmedArg(nm);
+    if (!validHost(v)) {
+      err += F("NTP server ");
+      err += String(i + 1);
+      err += F(": hostname or IPv4 only.<br>");
+    }
+    if (v.length()) servers++;
+    copyStr(s.ntpServers[i], sizeof(s.ntpServers[i]), v);
+  }
+  if (s.fallbackEnabled && servers == 0) err += F("Add at least one NTP server, or turn the fallback off.<br>");
+  uint32_t n;
+  if (numArg("pa", 16, 3600, n)) s.pollActiveS = n; else err += F("Poll interval when serving: 16 to 3600 s.<br>");
+  if (numArg("pi", 64, 36000, n)) s.pollIdleS = n; else err += F("Poll interval on standby: 64 to 36000 s.<br>");
+  if (numArg("ma", 60, 86400, n)) s.maxAgeS = n; else err += F("Maximum sample age: 60 to 86400 s.<br>");
+
+  s.mqttEnabled = server.hasArg(F("mq"));
+  String mh = trimmedArg("mh");
+  if (!validHost(mh) || (s.mqttEnabled && mh.length() == 0)) err += F("MQTT broker: hostname or IPv4 required.<br>");
+  copyStr(s.mqttHost, sizeof(s.mqttHost), mh);
+  if (numArg("mp", 1, 65535, n)) s.mqttPort = n; else err += F("MQTT port: 1 to 65535.<br>");
+  String mu = server.arg(F("mu"));
+  if (mu.length() > 63) err += F("MQTT username is too long.<br>");
+  copyStr(s.mqttUser, sizeof(s.mqttUser), mu);
+  String mw = server.arg(F("mw"));
+  if (mw.length() > 63) err += F("MQTT password is too long.<br>");
+  if (server.hasArg(F("mwc"))) {
+    s.mqttPass[0] = '\0';
+  } else if (mw.length()) {
+    copyStr(s.mqttPass, sizeof(s.mqttPass), mw);
+  }
+  String mt = trimmedArg("mt");
+  if (!validTopic(mt, 47)) err += F("Base topic: no spaces, + or #, and no leading or trailing /.<br>");
+  copyStr(s.mqttTopic, sizeof(s.mqttTopic), mt);
+  s.haDiscovery = server.hasArg(F("ha"));
+  String hp = trimmedArg("hp");
+  if (!validTopic(hp, 31)) err += F("Discovery prefix: no spaces, + or #, and no leading or trailing /.<br>");
+  copyStr(s.haPrefix, sizeof(s.haPrefix), hp);
+
+  String np = server.arg(F("np"));
+  if (np.length() && (np.length() < 8 || np.length() > 63)) err += F("New admin password: 8 to 63 characters.<br>");
+
+  if (err.length()) {
+    s.mqttPass[0] = settings().mqttPass[0] ? 'x' : '\0'; // only for "Saved." hint
+    renderMain(err.c_str(), true, s);
+    return;
+  }
+  if (np.length()) {
+    setAdminPassword(s, np.c_str());
+  }
+  if (!saveSettings(s)) {
+    renderMain("Couldn't save to flash. Nothing was changed.", true, s);
+    return;
+  }
+  Serial.println(F("[WEB] Settings saved, rebooting"));
+
+  String addr = s.dhcp ? String() : String(s.ip);
+  bool moved = !s.dhcp && addr != ETH.localIP().toString();
+  String o = F("<h1>Saved</h1><section><p>Rebooting with the new settings. "
+               "This takes about 10 seconds.</p>");
+  if (moved) {
+    o += F("<p>The board will move to <a href=\"http://");
+    o += addr;
+    o += F("/\">");
+    o += addr;
+    o += F("</a>.</p>");
+  } else if (s.dhcp && !settings().dhcp) {
+    o += F("<p>It will ask DHCP for an address, which may change. Check your "
+           "DHCP leases or the USB serial log to find it.</p>");
+  } else {
+    o += F("<p>This page will reload by itself.</p>"
+           "<script>setTimeout(()=>location.href='/',12000)</script>");
+  }
+  o += F("</section>");
+  sendPage(200, o);
+  scheduleReboot(1500);
+}
+
+static void handleReboot() {
+  if (!requireAuth() || !checkToken()) return;
+  sendPage(200, F("<h1>Rebooting</h1><section><p>Back in about 10 "
+                  "seconds.</p><script>setTimeout(()=>location.href='/',12000)"
+                  "</script></section>"));
+  scheduleReboot(1000);
+}
+
+static void handleReset() {
+  if (!requireAuth() || !checkToken()) return;
+  factoryResetSettings();
+  Serial.println(F("[WEB] Factory reset requested, rebooting"));
+  sendPage(200, F("<h1>Factory reset</h1><section><p>Settings erased. The "
+                  "board is rebooting with defaults (DHCP, no admin password). "
+                  "Find its new address in your DHCP leases or the USB serial "
+                  "log, then set a new password.</p></section>"));
+  scheduleReboot(1500);
+}
+
+// ---------------------------------------------------------------- serial console
+
+static void serialConsole() {
+  static char line[48];
+  static size_t len = 0;
+  while (Serial.available()) {
+    char c = (char)Serial.read();
+    if (c == '\r' || c == '\n') {
+      line[len] = '\0';
+      len = 0;
+      if (line[0] == '\0') continue;
+      if (strcmp(line, "factory-reset") == 0) {
+        Serial.println(F("[CONSOLE] Erasing settings and rebooting..."));
+        factoryResetSettings();
+        scheduleReboot(500);
+      } else if (strcmp(line, "reboot") == 0) {
+        Serial.println(F("[CONSOLE] Rebooting..."));
+        scheduleReboot(500);
+      } else if (strcmp(line, "status") == 0) {
+        DeviceStatus st;
+        getDeviceStatus(st);
+        Serial.println(deviceStatusJson(st));
+      } else {
+        Serial.println(F("[CONSOLE] Commands: status, reboot, factory-reset"));
+      }
+    } else if (len < sizeof(line) - 1) {
+      line[len++] = c;
+    }
+  }
+}
+
+// ---------------------------------------------------------------- task
+
+static void webTask(void *) {
+  for (;;) {
+    server.handleClient();
+    serialConsole();
+    if (rebootAtUs != 0 && esp_timer_get_time() >= rebootAtUs) {
+      ESP.restart();
+    }
+    vTaskDelay(pdMS_TO_TICKS(5));
+  }
+}
+
+void startWebServer() {
+  static bool started = false;
+  if (started) return;
+  started = true;
+
+  uint8_t r[16];
+  esp_fill_random(r, sizeof(r));
+  for (int i = 0; i < 16; i++) {
+    snprintf(&csrfToken[i * 2], 3, "%02x", r[i]);
+  }
+
+  server.on("/", HTTP_GET, handleRoot);
+  server.on("/status.json", HTTP_GET, handleStatus);
+  server.on("/setup", HTTP_POST, handleSetup);
+  server.on("/save", HTTP_POST, handleSave);
+  server.on("/reboot", HTTP_POST, handleReboot);
+  server.on("/reset", HTTP_POST, handleReset);
+  server.onNotFound([]() { server.send(404, F("text/plain"), F("Not found")); });
+  server.begin();
+
+  // Core 0, priority 1: below the fallback client (2) and far below lwIP's
+  // tcpip_thread, so NTP replies are never queued behind a page render.
+  xTaskCreatePinnedToCore(webTask, "web", 8192, NULL, 1, NULL, 0);
+}

@@ -13,14 +13,17 @@
  * - Core 1: Main loop drives checkUblox() to process UART and trigger callbacks
  */
 
-#include <ESPmDNS.h>
 #include <ETH.h>
 
 #include "SparkFun_u-blox_GNSS_Arduino_Library.h"
 #include "config.h"
 #include "fallback_ntp.h"
 #include "gps_time.h"
+#include "mqtt.h"
 #include "ntp.h"
+#include "settings.h"
+#include "status.h"
+#include "web.h"
 
 #ifdef TIMEBASE_PULSE
 /*
@@ -70,9 +73,6 @@ static void emitTimebasePulse() {
 }
 #endif // TIMEBASE_PULSE
 
-// Hostname used for both ETH and mDNS
-const char HOSTNAME[] = "caesium";
-
 // GPS module instance
 SFE_UBLOX_GNSS myGNSS;
 
@@ -88,12 +88,14 @@ static bool ntpServerStarted = false;
 // True once the GPS module has answered and been configured
 static bool gpsPresent = false;
 
+bool gpsModuleDetected() { return gpsPresent; }
+
 // Ethernet event handler
 void onEthEvent(arduino_event_id_t event) {
   switch (event) {
   case ARDUINO_EVENT_ETH_START:
     Serial.println(F("[ETH] Started"));
-    ETH.setHostname(HOSTNAME);
+    ETH.setHostname(settings().hostname);
     break;
 
   case ARDUINO_EVENT_ETH_CONNECTED:
@@ -110,6 +112,10 @@ void onEthEvent(arduino_event_id_t event) {
       ntpServerStarted = true;
     }
     startFallbackNtp();
+    startWebServer();
+    startMqtt();
+    Serial.printf("[WEB] Settings page: http://%s/\n",
+                  ETH.localIP().toString().c_str());
     break;
 
   case ARDUINO_EVENT_ETH_DISCONNECTED:
@@ -202,23 +208,30 @@ void setup() {
   Serial.println(F("       Caesium GPS Time Server"));
   Serial.println(F("========================================\n"));
 
-  // Initialize GPS via UART (Serial1)
-  Serial.println(F("[INIT] Starting GNSS UART..."));
-  Serial1.begin(GPS_BAUD, SERIAL_8N1, GPS_RX_PIN, GPS_TX_PIN);
+  loadSettings();
+  const Settings &cfg = settings();
 
-  // Initialize PPS interrupt (harmless if no module is attached yet)
-  initGpsTime(PPS_PIN);
+  if (!cfg.gpsEnabled) {
+    Serial.println(F("[INIT] GPS turned off in settings; serving internet "
+                     "time only"));
+    if (!cfg.fallbackEnabled) {
+      Serial.println(F("[INIT] WARNING: internet fallback is off too, so "
+                       "there is no time source. Fix this on the web page."));
+    }
+  } else {
+    // Initialize GPS via UART (Serial1)
+    Serial.println(F("[INIT] Starting GNSS UART..."));
+    Serial1.begin(GPS_BAUD, SERIAL_8N1, GPS_RX_PIN, GPS_TX_PIN);
 
-  if (!setupGps()) {
-#if FALLBACK_NTP_ENABLED
-    Serial.printf("[INIT] WARNING: GPS module not detected. Serving internet "
-                  "time; will look for GPS again every %d s.\n",
-                  GPS_REDETECT_INTERVAL_S);
-#else
-    Serial.println(F("[INIT] ERROR: GPS module not detected! Check wiring."));
-    while (1)
-      delay(1000);
-#endif
+    // Initialize PPS interrupt (harmless if no module is attached yet)
+    initGpsTime(PPS_PIN);
+
+    if (!setupGps()) {
+      Serial.printf("[INIT] WARNING: GPS module not detected.%s Will look "
+                    "for it again every %d s.\n",
+                    cfg.fallbackEnabled ? " Serving internet time." : "",
+                    GPS_REDETECT_INTERVAL_S);
+    }
   }
 
 #ifdef TIMEBASE_PULSE
@@ -235,8 +248,18 @@ void setup() {
   Network.onEvent(onEthEvent);
   ETH.begin();
 
-  if (MDNS.begin(HOSTNAME)) {
-    Serial.printf("MDNS responder started, listening on %s.local\n", HOSTNAME);
+  if (!cfg.dhcp) {
+    IPAddress ip, gw, mask, dns1, dns2;
+    ip.fromString(cfg.ip);
+    gw.fromString(cfg.gateway);
+    mask.fromString(cfg.subnet);
+    if (!dns1.fromString(cfg.dns1)) dns1 = gw;
+    dns2.fromString(cfg.dns2); // stays 0.0.0.0 if blank
+    if (ETH.config(ip, gw, mask, dns1, dns2)) {
+      Serial.printf("[INIT] Static IP %s, gateway %s\n", cfg.ip, cfg.gateway);
+    } else {
+      Serial.println(F("[INIT] ERROR: static IP config rejected, using DHCP"));
+    }
   }
 
   Serial.println(F("[INIT] Setup complete\n"));
@@ -258,13 +281,18 @@ static void logSourceStatus() {
   if (getFallbackStateAtomic(fb)) {
     Serial.printf("[STATUS] GPS %s; serving internet time as stratum %u "
                   "(from %u.%u.%u.%u, sample %lld s old)\n",
-                  gpsPresent ? "not locked" : "not detected", fb.stratum,
+                  !settings().gpsEnabled ? "off"
+                  : gpsPresent           ? "not locked"
+                                         : "not detected",
+                  fb.stratum,
                   fb.refId[0], fb.refId[1], fb.refId[2], fb.refId[3],
                   (long long)((now - fb.syncedAtUs) / 1000000LL));
   } else {
     Serial.printf("[STATUS] GPS %s and no internet time yet; clients will "
                   "see us as unsynchronized\n",
-                  gpsPresent ? "not locked" : "not detected");
+                  !settings().gpsEnabled ? "off"
+                  : gpsPresent           ? "not locked"
+                                         : "not detected");
   }
 }
 
@@ -272,6 +300,10 @@ void loop() {
   logSourceStatus();
 
   if (!gpsPresent) {
+    if (!settings().gpsEnabled) {
+      vTaskDelay(pdMS_TO_TICKS(100)); // GPS off: nothing for loop() to do
+      return;
+    }
     // No module yet: look for it now and then, otherwise just idle.
     // The fallback task and NTP server run independently of loop().
     static int64_t lastProbe = 0;

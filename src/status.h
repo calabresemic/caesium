@@ -1,0 +1,49 @@
+#ifndef CAESIUM_STATUS_H
+#define CAESIUM_STATUS_H
+
+#include <Arduino.h>
+
+/** One consistent snapshot of what the server is doing, for web and MQTT. */
+struct DeviceStatus {
+  char source[16];        // "gps", "internet" or "unsynchronized"
+  uint8_t stratum;        // stratum served (0 = unsynchronized)
+
+  bool gpsEnabled;        // setting
+  bool gpsDetected;       // module answered on the UART
+  bool gpsLocked;         // PPS + time paired and fresh (serving GPS time)
+  uint8_t gpsFix;         // u-blox fix type from the last PVT
+  uint8_t gpsSats;        // satellites used
+  bool crystalCalibrated;
+  int32_t crystalPpm;     // board crystal error measured against PPS
+
+  bool fallbackEnabled;   // setting
+  bool fallbackValid;     // a fresh internet sample is available
+  char upstreamName[64];  // configured name of the server it came from
+  char upstreamIp[16];
+  uint8_t upstreamStratum;
+  uint32_t upstreamDelayUs;
+  uint32_t sampleAgeS;
+
+  bool mqttEnabled;
+  bool mqttConnected;
+
+  char ip[16];
+  char mac[18];
+  uint32_t uptimeS;
+  uint32_t ntpResponses;
+  uint32_t freeHeap;
+};
+
+void getDeviceStatus(DeviceStatus &st);
+
+/** Flat JSON object; also the MQTT state payload. */
+String deviceStatusJson(const DeviceStatus &st);
+
+/** Human label for a u-blox fix type. */
+const char *gpsFixName(uint8_t fixType);
+
+// Provided elsewhere:
+bool gpsModuleDetected(); // main.cpp
+bool mqttIsConnected();   // mqtt.cpp
+
+#endif // CAESIUM_STATUS_H

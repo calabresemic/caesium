@@ -92,4 +92,11 @@ void beginUartCycle();
  */
 uint32_t getDroppedPairingCount();
 
+/**
+ * Latest fix type (0=none, 2=2D, 3=3D, 5=time only) and satellites used,
+ * from the most recent UBX-NAV-PVT, and when it arrived (esp_timer us, 0 if
+ * never). Informational only.
+ */
+void getGpsReceiverInfo(uint8_t &fixType, uint8_t &numSV, int64_t &lastPvtUs);
+
 #endif // GPS_TIME_H

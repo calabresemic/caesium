@@ -56,6 +56,31 @@ If no GPS module answers at boot, Caesium serves internet time and looks for the
 
 Settings live in [`src/config.h`](src/config.h): the server list (put your router first if it runs NTP; avoid leap-smearing servers like time.google.com), poll intervals and maximum sample age. Set `FALLBACK_NTP_ENABLED 0` for the original GPS-only behaviour.
 
+## Settings page
+
+Browse to `http://<board IP>/` (the address is printed on the USB serial log at boot). On first visit you set an admin password; after that, sign in as `admin`. The page shows live status and lets you change:
+
+- **Network:** hostname, DHCP or static IP (address, mask, gateway, DNS)
+- **GPS:** on/off. Off means the UART is never probed and only internet time is served
+- **Internet NTP fallback:** on/off, up to 4 upstream servers, poll intervals, maximum sample age
+- **MQTT:** broker, port, username/password, base topic, Home Assistant discovery and its prefix
+- **Admin password**
+
+Saving validates everything, stores it in flash (NVS) and reboots. Values in `src/config.h` are the defaults used until you save, and after a factory reset. The MQTT password is never sent back to the browser.
+
+The web server and MQTT client run as low-priority tasks on core 0, so they can't delay the GPS loop (core 1) or NTP replies (lwIP's tcpip_thread). Basic auth isn't encrypted: keep the page on a management VLAN. mDNS has been removed; use the IP address.
+
+**Locked out?** Connect USB at 115200 baud and type `factory-reset` (also: `status`, `reboot`).
+
+## MQTT
+
+When enabled, Caesium publishes (retained):
+
+- `<base>/availability`: `online`, or `offline` as the last will
+- `<base>/state`: JSON status every 30 s: source, stratum, GPS lock/fix/satellites, crystal ppm, upstream server and round trip, NTP replies, uptime, IP
+
+With Home Assistant discovery on, the board appears as a device with 12 entities (time source, stratum, synchronized, GPS locked, satellites, fix, upstream, round trip, crystal error, NTP replies, uptime, IP). It subscribes to nothing.
+
 ## Usage
 
 The device advertises itself via mDNS as `caesium.local`. Test with the included Python scripts:

@@ -26,6 +26,10 @@
 
 static struct udp_pcb *ntpPcb = NULL;
 
+// Responses sent since boot (any sync state). Read by the status page/MQTT.
+static volatile uint32_t ntpResponses = 0;
+uint32_t getNtpResponseCount() { return ntpResponses; }
+
 // NTP short format (16.16 fixed point) for MAXDISP = 16 seconds (RFC 5905 §6)
 #define NTP_MAXDISP_SHORT (16 << 16)
 
@@ -208,6 +212,7 @@ static void ntpRecvCallback(void *arg, struct udp_pcb *upcb, struct pbuf *p,
   if (pOut != NULL) {
     memcpy(pOut->payload, &txPacket, sizeof(NtpPacket));
     udp_sendto(upcb, pOut, &clientAddr, clientPort);
+    ntpResponses = ntpResponses + 1;
     pbuf_free(pOut);
   }
 }

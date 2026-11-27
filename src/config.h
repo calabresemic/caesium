@@ -62,4 +62,33 @@
 #define GPS_REDETECT_INTERVAL_S 30
 #endif
 
+// ---------------------------------------------------------------------------
+// Defaults for settings that can be changed later on the web page
+// (http://<board IP>/). Saved settings override these; "Factory reset" on
+// the page or `factory-reset` on the USB serial console brings them back.
+// ---------------------------------------------------------------------------
+#ifndef DEFAULT_HOSTNAME
+#define DEFAULT_HOSTNAME "caesium"
+#endif
+
+// Set to 0 to ship with the GPS module switched off (no UART probing).
+#ifndef DEFAULT_GPS_ENABLED
+#define DEFAULT_GPS_ENABLED 1
+#endif
+
+#ifndef DEFAULT_MQTT_PORT
+#define DEFAULT_MQTT_PORT 1883
+#endif
+#ifndef DEFAULT_MQTT_TOPIC
+#define DEFAULT_MQTT_TOPIC "caesium"
+#endif
+#ifndef DEFAULT_HA_PREFIX
+#define DEFAULT_HA_PREFIX "homeassistant"
+#endif
+
+// How often MQTT state is published (seconds).
+#ifndef MQTT_PUBLISH_INTERVAL_S
+#define MQTT_PUBLISH_INTERVAL_S 30
+#endif
+
 #endif // CAESIUM_CONFIG_H

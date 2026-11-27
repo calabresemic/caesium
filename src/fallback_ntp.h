@@ -24,6 +24,8 @@ struct FallbackState {
   uint8_t refId[4];        // upstream IPv4 address (RFC 5905 refid)
   uint32_t rootDelayUs;    // upstream root delay + our round trip
   uint32_t rootDispUs;     // upstream root dispersion + our half round trip
+  uint32_t pathDelayUs;    // our round trip to the upstream
+  uint8_t serverSlot;      // which settings().ntpServers[] entry it came from
 };
 
 /**

@@ -111,7 +111,22 @@ void IRAM_ATTR ppsISR() {
  * The u-blox module sends one PVT message per second, immediately after
  * the PPS pulse. The PVT data describes the time of that pulse.
  */
+// Latest receiver status, for the web page and MQTT (not used for timing).
+static volatile uint8_t gpsFixType = 0;
+static volatile uint8_t gpsNumSV = 0;
+static volatile int64_t gpsLastPvtUs = 0;
+
+void getGpsReceiverInfo(uint8_t &fixType, uint8_t &numSV, int64_t &lastPvtUs) {
+  fixType = gpsFixType;
+  numSV = gpsNumSV;
+  lastPvtUs = gpsLastPvtUs;
+}
+
 void pvtCallback(UBX_NAV_PVT_data_t *pvtData) {
+  gpsFixType = pvtData->fixType;
+  gpsNumSV = pvtData->numSV;
+  gpsLastPvtUs = esp_timer_get_time();
+
   // Read PPS state under the same spinlock the ISR writes with
   portENTER_CRITICAL(&timeStateMux);
   bool hasPps = ppsFlag;
