@@ -30,6 +30,9 @@ size_t getNtpClients(NtpClientEntry *out, size_t max);
 /** Clients dropped to make room since boot (or since the last clear). */
 uint32_t getNtpClientEvictions();
 
+/** Distinct clients heard from in the last `withinS` seconds. */
+size_t countActiveNtpClients(uint32_t withinS);
+
 /** Empty the table. */
 void clearNtpClients();
 

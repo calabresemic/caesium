@@ -87,6 +87,11 @@
 #endif
 
 // How often MQTT state is published (seconds).
+// "NTP clients" counts distinct clients heard from within this window.
+#ifndef NTP_ACTIVE_CLIENT_WINDOW_S
+#define NTP_ACTIVE_CLIENT_WINDOW_S 3600
+#endif
+
 #ifndef MQTT_PUBLISH_INTERVAL_S
 #define MQTT_PUBLISH_INTERVAL_S 30
 #endif

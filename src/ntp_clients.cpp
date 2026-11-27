@@ -50,6 +50,17 @@ size_t getNtpClients(NtpClientEntry *out, size_t max) {
 
 uint32_t getNtpClientEvictions() { return evictions; }
 
+size_t countActiveNtpClients(uint32_t withinS) {
+  int64_t cutoff = esp_timer_get_time() - (int64_t)withinS * 1000000LL;
+  size_t n = 0;
+  portENTER_CRITICAL(&clientsMux);
+  for (size_t i = 0; i < used; i++) {
+    if (table[i].lastUs >= cutoff) n++;
+  }
+  portEXIT_CRITICAL(&clientsMux);
+  return n;
+}
+
 void clearNtpClients() {
   portENTER_CRITICAL(&clientsMux);
   used = 0;

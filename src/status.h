@@ -31,6 +31,7 @@ struct DeviceStatus {
   char mac[18];
   uint32_t uptimeS;
   uint32_t ntpResponses;
+  uint32_t ntpClients;    // distinct clients in the last hour
   uint32_t freeHeap;
 };
 

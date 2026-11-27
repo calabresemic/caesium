@@ -70,9 +70,8 @@ static const Entity ENTITIES[] = {
      "{{ value_json.crystal_ppm | default(None) }}",
      ",\"unit_of_measurement\":\"ppm\",\"state_class\":\"measurement\","
      "\"entity_category\":\"diagnostic\",\"icon\":\"mdi:sine-wave\""},
-    {"sensor", "ntp_responses", "NTP replies",
-     "{{ value_json.ntp_responses }}",
-     ",\"state_class\":\"total_increasing\",\"icon\":\"mdi:swap-horizontal\""},
+    {"sensor", "ntp_clients", "NTP clients", "{{ value_json.ntp_clients }}",
+     ",\"state_class\":\"measurement\",\"icon\":\"mdi:devices\""},
     {"sensor", "uptime", "Uptime", "{{ value_json.uptime_s }}",
      ",\"unit_of_measurement\":\"s\",\"device_class\":\"duration\","
      "\"entity_category\":\"diagnostic\""},
@@ -153,6 +152,15 @@ static void publishDiscovery() {
     }
     mqtt.loop();
   }
+  // Entities from earlier firmware: an empty retained config removes them
+  // from Home Assistant instead of leaving them "unavailable".
+  static const char *const RETIRED[] = {"sensor/%s/ntp_responses/config"};
+  for (const char *fmt : RETIRED) {
+    char t[128];
+    snprintf(t, sizeof(t), fmt, deviceId.c_str());
+    mqtt.publish((String(cfg.haPrefix) + '/' + t).c_str(), "", true);
+  }
+
   if (cfg.mqttCommands) {
     publishRestartButton(dev);
   } else {

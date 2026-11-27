@@ -4,7 +4,9 @@
 
 #include "fallback_ntp.h"
 #include "gps_time.h"
+#include "config.h"
 #include "ntp.h"
+#include "ntp_clients.h"
 #include "settings.h"
 
 const char *gpsFixName(uint8_t fixType) {
@@ -74,6 +76,7 @@ void getDeviceStatus(DeviceStatus &st) {
   copyStr(st.mac, sizeof(st.mac), ETH.macAddress().c_str());
   st.uptimeS = (uint32_t)(now / 1000000LL);
   st.ntpResponses = getNtpResponseCount();
+  st.ntpClients = countActiveNtpClients(NTP_ACTIVE_CLIENT_WINDOW_S);
   st.freeHeap = ESP.getFreeHeap();
 }
 
@@ -144,6 +147,7 @@ String deviceStatusJson(const DeviceStatus &st) {
   jsonStr(o, "mac", st.mac);
   jsonNum(o, "uptime_s", st.uptimeS);
   jsonNum(o, "ntp_responses", st.ntpResponses);
+  jsonNum(o, "ntp_clients", st.ntpClients);
   jsonNum(o, "free_heap", st.freeHeap);
   o.setCharAt(o.length() - 1, '}');
   return o;

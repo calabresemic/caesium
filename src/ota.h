@@ -12,8 +12,12 @@
  * bootloader goes back to the previous image on the next boot; if the
  * network never comes up within OTA_NETWORK_DEADLINE_S, it rolls back itself.
  */
+#ifndef OTA_CONFIRM_AFTER_S
 #define OTA_CONFIRM_AFTER_S 60
+#endif
+#ifndef OTA_NETWORK_DEADLINE_S
 #define OTA_NETWORK_DEADLINE_S 300
+#endif
 
 /** Start the rollback health check. Call early in setup(). */
 void startOtaHealthCheck();
