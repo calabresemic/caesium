@@ -17,3 +17,6 @@ __pycache__/
 
 # ...but do keep the archived Logic 2 captures
 !data/*.sal
+
+# Generated at build time by tools/build_info.py
+src/build_info.h

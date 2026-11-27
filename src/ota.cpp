@@ -1,8 +1,14 @@
 #include "ota.h"
 
 #include <ETH.h>
-#include <esp_app_desc.h>
 #include <esp_ota_ops.h>
+
+#if __has_include("build_info.h")
+#include "build_info.h"
+#else
+#define BUILD_TIME_UTC __DATE__ " " __TIME__
+#define BUILD_GIT_VERSION "unknown"
+#endif
 
 // Tell the Arduino core not to confirm a freshly updated image at boot;
 // otaHealthTask() does it once the firmware has proven itself.
@@ -12,9 +18,10 @@ static volatile bool pendingVerify = false;
 
 bool otaPendingVerify() { return pendingVerify; }
 
+// (esp_app_get_description()'s date/time come from the prebuilt framework
+// libraries, not from this firmware, so they never change between builds.)
 String firmwareBuildTime() {
-  const esp_app_desc_t *d = esp_app_get_description();
-  return String(d->date) + ' ' + d->time;
+  return String(BUILD_TIME_UTC) + F(" (") + BUILD_GIT_VERSION + ')';
 }
 
 const char *firmwareSlot() {

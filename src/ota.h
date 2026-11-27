@@ -25,7 +25,7 @@ void startOtaHealthCheck();
 /** True while this image is still on probation after an update. */
 bool otaPendingVerify();
 
-/** e.g. "Nov 27 2026 14:52:10" */
+/** e.g. "2026-11-27 22:20 UTC (a2773f4-dirty)" */
 String firmwareBuildTime();
 
 /** Partition label this image runs from ("app0" / "app1"). */
