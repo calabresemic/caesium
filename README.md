@@ -13,7 +13,8 @@ I built this because I got bored and wanted to try to build an accurate NTP serv
 - Push/callback GPS architecture: PPS ISR captures the second boundary, UBX-NAV-PVT callback identifies which second
 - Crystal drift compensation: measures PPS-to-PPS intervals and corrects sub-second interpolation
 - Leap second forwarding: polls UBX-NAV-TIMELS hourly and sets NTP LI bits per RFC 5905
-- Staleness detection: reports unsynchronized (LI=3) if no PPS+PVT sync for 5 seconds
+- Staleness detection: stops serving GPS time if no PPS+PVT sync for 5 seconds
+- Internet NTP fallback: when GPS is unavailable, serves time from upstream NTP servers as a secondary (stratum = upstream + 1), and runs without a GPS module attached at all
 - Ethernet connectivity with mDNS (`caesium.local`)
 
 ## Hardware
@@ -44,6 +45,16 @@ Requires [PlatformIO](https://platformio.org/) 🇺🇦 - I use the VSCode plugi
 ```bash
 pio run
 ```
+
+## Internet NTP fallback
+
+Source priority is **GPS → internet NTP → unsynchronized**. A small SNTP client runs in its own task on core 0 (away from the GPS UART loop on core 1) and polls upstream servers every 1024 s while GPS is healthy, to stay warm, and every 64 s while it is serving. While on the fallback, Caesium answers as an honest secondary server: stratum = upstream + 1, refid = upstream IPv4, and the upstream root delay/dispersion plus its own path, so clients that also see a real stratum 1 prefer it. Samples older than 1 hour are not served.
+
+The client checks replies the way RFC 5905 asks: random origin nonce, kiss-o'-death codes (stops asking that server), unsynchronized upstreams, timing loops (an upstream whose refid is our own IP), and delay spikes.
+
+If no GPS module answers at boot, Caesium serves internet time and looks for the module every 30 s, so it can be wired in later without reflashing.
+
+Settings live in [`src/config.h`](src/config.h): the server list (put your router first if it runs NTP; avoid leap-smearing servers like time.google.com), poll intervals and maximum sample age. Set `FALLBACK_NTP_ENABLED 0` for the original GPS-only behaviour.
 
 ## Usage
 
@@ -96,7 +107,7 @@ A 28.8-day soak (4119 samples) showed no loss of sync, and left one puzzle: Caes
 
 ## Notes
 
-- Reports Stratum 1 when GPS is locked; unsynchronized (LI=3) if no sync for >5 seconds
+- Reports Stratum 1 when GPS is locked; on loss of GPS for >5 seconds switches to the internet fallback, or unsynchronized (LI=3) if that is unavailable too
 - Forwards leap second warnings from GPS to NTP clients per RFC 5905 (very difficult to test since the next second isn't till an unannounced future time, so may be buggy. Speaking of - I may have some insider info, so if you want to bet on Polymarket shoot me a DM)
 - Crystal drift is measured against PPS and compensated in sub-second interpolation
 - Without hardware MAC-layer timestamping, expect ~1-3ms offset on wired LAN. Measured more carefully since: the device's own contribution is bounded at **0.25 ms** by `|bias| <= delay/2`, and its time base tracks its own PPS to **5 µs**. Most of what you see beyond that is the network path, not the device

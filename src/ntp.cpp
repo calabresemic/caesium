@@ -21,6 +21,9 @@
 #include <lwip/udp.h>
 #include <ntp.h>
 
+#include "config.h"
+#include "fallback_ntp.h"
+
 static struct udp_pcb *ntpPcb = NULL;
 
 // NTP short format (16.16 fixed point) for MAXDISP = 16 seconds (RFC 5905 §6)
@@ -48,6 +51,12 @@ static void hwTimeToNtp(int64_t hwTimeUs, const TimeState &state,
   // Map crystal ticks directly to NTP fraction space:
   // fraction = (remainingUs / interval) * 2^32
   fraction = (uint32_t)(((uint64_t)remainingUs << 32) / interval);
+}
+
+/** Microseconds to NTP short format (16.16 seconds), saturating. */
+static uint32_t usToNtpShort(uint32_t us) {
+  uint64_t v = ((uint64_t)us << 16) / 1000000ULL;
+  return v > 0xFFFFFFFFULL ? 0xFFFFFFFFUL : (uint32_t)v;
 }
 
 /**
@@ -108,17 +117,29 @@ static void ntpRecvCallback(void *arg, struct udp_pcb *upcb, struct pbuf *p,
   // Precision: 2^-20 ≈ 1µs (esp_timer_get_time resolution + PPS ISR latency)
   txPacket.precision = -20;
 
-  // Reference ID: "GPS" for stratum 1 GPS source (RFC 5905 Figure 12)
-  txPacket.refId[0] = 'G';
-  txPacket.refId[1] = 'P';
-  txPacket.refId[2] = 'S';
-  txPacket.refId[3] = '\0';
+  // Pick a time source: GPS first, then the internet fallback.
+  FallbackState fb;
+  bool useFallback = false;
+#if FALLBACK_NTP_ENABLED
+  if (!state.valid) {
+    useFallback = getFallbackStateAtomic(fb);
+    if (useFallback) {
+      state = fb.time;
+    }
+  }
+#endif
 
-  // Root delay: 0 for a primary server directly connected to GPS
-  txPacket.rootDelay = 0;
-
-  if (state.valid) {
+  if (state.valid && !useFallback) {
     // SYNCHRONIZED — Stratum 1 GPS server
+    // Reference ID: "GPS" for stratum 1 GPS source (RFC 5905 Figure 12)
+    txPacket.refId[0] = 'G';
+    txPacket.refId[1] = 'P';
+    txPacket.refId[2] = 'S';
+    txPacket.refId[3] = '\0';
+
+    // Root delay: 0 for a primary server directly connected to GPS
+    txPacket.rootDelay = 0;
+
     // Use leap indicator from GPS (0=none, 1=insert, 2=delete)
     txPacket.li_vn_mode =
         makeNtpFlags(state.leapIndicator, clientVersion, NTP_MODE_SERVER);
@@ -133,10 +154,30 @@ static void ntpRecvCallback(void *arg, struct udp_pcb *upcb, struct pbuf *p,
     // Simplified: us / 1017033. Add floor of 2 (~30µs).
     uint32_t rootDisp = sinceSyncUs / 1017033 + 2;
     txPacket.rootDispersion = htonl(rootDisp);
+  } else if (useFallback) {
+    // SYNCHRONIZED from the internet — secondary server (RFC 5905 §7.3):
+    // stratum = upstream + 1, refid = upstream IPv4, and the upstream's root
+    // delay/dispersion plus our own path, so clients weigh us honestly.
+    memcpy(txPacket.refId, fb.refId, 4);
+    txPacket.li_vn_mode =
+        makeNtpFlags(state.leapIndicator, clientVersion, NTP_MODE_SERVER);
+    txPacket.stratum = fb.stratum;
 
-    // Reference timestamp: time of last PPS sync (RFC 5905: s.reftime)
+    txPacket.rootDelay = htonl(usToNtpShort(fb.rootDelayUs));
+
+    // Dispersion grows at PHI = 15 ppm since the sample was taken.
+    int64_t ageUs = rxHwTime - fb.syncedAtUs;
+    if (ageUs < 0) ageUs = 0;
+    uint64_t dispUs = (uint64_t)fb.rootDispUs + (uint64_t)ageUs * 15 / 1000000;
+    if (dispUs > 16000000ULL) dispUs = 16000000ULL; // MAXDISP
+    txPacket.rootDispersion = htonl(usToNtpShort((uint32_t)dispUs));
+  }
+
+  if (state.valid) {
+    // Reference timestamp: time of last sync (RFC 5905: s.reftime)
     uint32_t refSeconds, refFraction;
-    hwTimeToNtp(state.ppsTimeMicros, state, refSeconds, refFraction);
+    hwTimeToNtp(useFallback ? fb.syncedAtUs : state.ppsTimeMicros, state,
+                refSeconds, refFraction);
     txPacket.refTimestamp_s = htonl(refSeconds);
     txPacket.refTimestamp_f = htonl(refFraction);
 

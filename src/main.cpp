@@ -17,6 +17,8 @@
 #include <ETH.h>
 
 #include "SparkFun_u-blox_GNSS_Arduino_Library.h"
+#include "config.h"
+#include "fallback_ntp.h"
 #include "gps_time.h"
 #include "ntp.h"
 
@@ -83,6 +85,9 @@ SFE_UBLOX_GNSS myGNSS;
 // Ethernet connection state
 static bool ntpServerStarted = false;
 
+// True once the GPS module has answered and been configured
+static bool gpsPresent = false;
+
 // Ethernet event handler
 void onEthEvent(arduino_event_id_t event) {
   switch (event) {
@@ -104,6 +109,7 @@ void onEthEvent(arduino_event_id_t event) {
       initNtpServer();
       ntpServerStarted = true;
     }
+    startFallbackNtp();
     break;
 
   case ARDUINO_EVENT_ETH_DISCONNECTED:
@@ -159,23 +165,11 @@ void configureTimePulse() {
   }
 }
 
-void setup() {
-  delay(500); // Wait for hardware to stabilize
-
-  Serial.begin(115200);
-  Serial.println(F("\n\n========================================"));
-  Serial.println(F("       Caesium GPS Time Server"));
-  Serial.println(F("========================================\n"));
-
-  // Initialize GPS via UART (Serial1)
-  Serial.println(F("[INIT] Starting GNSS UART..."));
-  Serial1.begin(GPS_BAUD, SERIAL_8N1, GPS_RX_PIN, GPS_TX_PIN);
-
+// Detect and configure the GPS module. Returns false if it doesn't answer.
+static bool setupGps() {
   Serial.println(F("[INIT] Connecting to GPS module..."));
   if (!myGNSS.begin(Serial1)) {
-    Serial.println(F("[INIT] ERROR: GPS module not detected! Check wiring."));
-    while (1)
-      delay(1000);
+    return false;
   }
   Serial.println(F("[INIT] GPS module connected via UART"));
 
@@ -196,8 +190,36 @@ void setup() {
   // Configure PPS output on GPS module
   configureTimePulse();
 
-  // Initialize PPS interrupt
+  gpsPresent = true;
+  return true;
+}
+
+void setup() {
+  delay(500); // Wait for hardware to stabilize
+
+  Serial.begin(115200);
+  Serial.println(F("\n\n========================================"));
+  Serial.println(F("       Caesium GPS Time Server"));
+  Serial.println(F("========================================\n"));
+
+  // Initialize GPS via UART (Serial1)
+  Serial.println(F("[INIT] Starting GNSS UART..."));
+  Serial1.begin(GPS_BAUD, SERIAL_8N1, GPS_RX_PIN, GPS_TX_PIN);
+
+  // Initialize PPS interrupt (harmless if no module is attached yet)
   initGpsTime(PPS_PIN);
+
+  if (!setupGps()) {
+#if FALLBACK_NTP_ENABLED
+    Serial.printf("[INIT] WARNING: GPS module not detected. Serving internet "
+                  "time; will look for GPS again every %d s.\n",
+                  GPS_REDETECT_INTERVAL_S);
+#else
+    Serial.println(F("[INIT] ERROR: GPS module not detected! Check wiring."));
+    while (1)
+      delay(1000);
+#endif
+  }
 
 #ifdef TIMEBASE_PULSE
   pinMode(TIMEBASE_PIN, OUTPUT);
@@ -220,7 +242,50 @@ void setup() {
   Serial.println(F("[INIT] Setup complete\n"));
 }
 
+// Report which source is being served, once a minute.
+static void logSourceStatus() {
+  static int64_t lastLog = 0;
+  int64_t now = esp_timer_get_time();
+  if (now - lastLog < 60000000LL) {
+    return;
+  }
+  lastLog = now;
+
+  if (isTimeValid()) {
+    return; // the GPS path already logs; nothing to add
+  }
+  FallbackState fb;
+  if (getFallbackStateAtomic(fb)) {
+    Serial.printf("[STATUS] GPS %s; serving internet time as stratum %u "
+                  "(from %u.%u.%u.%u, sample %lld s old)\n",
+                  gpsPresent ? "not locked" : "not detected", fb.stratum,
+                  fb.refId[0], fb.refId[1], fb.refId[2], fb.refId[3],
+                  (long long)((now - fb.syncedAtUs) / 1000000LL));
+  } else {
+    Serial.printf("[STATUS] GPS %s and no internet time yet; clients will "
+                  "see us as unsynchronized\n",
+                  gpsPresent ? "not locked" : "not detected");
+  }
+}
+
 void loop() {
+  logSourceStatus();
+
+  if (!gpsPresent) {
+    // No module yet: look for it now and then, otherwise just idle.
+    // The fallback task and NTP server run independently of loop().
+    static int64_t lastProbe = 0;
+    int64_t now = esp_timer_get_time();
+    if (now - lastProbe >= (int64_t)GPS_REDETECT_INTERVAL_S * 1000000LL) {
+      lastProbe = now;
+      if (setupGps()) {
+        Serial.println(F("[GPS] Module detected, switching to GPS when locked"));
+      }
+    }
+    vTaskDelay(pdMS_TO_TICKS(100));
+    return;
+  }
+
   beginUartCycle(); // must precede checkUblox(); see gps_time.h
 
   // Drive the SparkFun library: read UART bytes and assemble packets,
