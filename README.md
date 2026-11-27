@@ -79,7 +79,9 @@ When enabled, Caesium publishes (retained):
 - `<base>/availability`: `online`, or `offline` as the last will
 - `<base>/state`: JSON status every 30 s: source, stratum, GPS lock/fix/satellites, crystal ppm, upstream server and round trip, NTP replies, uptime, IP
 
-With Home Assistant discovery on, the board appears as a device with 12 entities (time source, stratum, synchronized, GPS locked, satellites, fix, upstream, round trip, crystal error, NTP replies, uptime, IP). It subscribes to nothing.
+- `<base>/command`: publish `reboot` to restart the board (only if "Allow restart over MQTT" is on, the default)
+
+With Home Assistant discovery on, the board appears as a device with 12 sensors (time source, stratum, synchronized, GPS locked, satellites, fix, upstream, round trip, crystal error, NTP replies, uptime, IP) plus a **Restart** button when remote restart is allowed. Before subscribing, Caesium clears any retained message on the command topic, so a stray retained `reboot` can't cause a reboot loop. Anyone who can publish to that topic can restart the board: use broker ACLs, or turn the option off.
 
 ## Usage
 

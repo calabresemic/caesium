@@ -41,6 +41,9 @@ struct Settings {
   // Web admin password: salted SHA-256. All-zero hash = not set yet.
   uint8_t adminSalt[16];
   uint8_t adminHash[32];
+
+  // ---- added in settings version 2 (append new fields below this line) ----
+  bool mqttCommands;    // accept "reboot" on <base>/command
 };
 
 /** Load from NVS (or defaults). Call once, first thing in setup(). */

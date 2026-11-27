@@ -17,6 +17,21 @@ bool mqttIsConnected() { return isConnected; }
 static String deviceId;     // "caesium_<mac>"
 static String availTopic;
 static String stateTopic;
+static String commandTopic;
+static volatile bool rebootRequested = false;
+
+// Only "reboot" is understood. Commands arrive on <base>/command.
+static void onMessage(char *topic, uint8_t *payload, unsigned int length) {
+  if (commandTopic != topic) {
+    return;
+  }
+  if (length == 6 && memcmp(payload, "reboot", 6) == 0) {
+    Serial.println(F("[MQTT] Reboot requested over MQTT"));
+    rebootRequested = true; // acted on in the task loop, not in the callback
+  } else if (length > 0) {
+    Serial.println(F("[MQTT] Ignoring unknown command"));
+  }
+}
 
 struct Entity {
   const char *component;    // "sensor" or "binary_sensor"
@@ -72,6 +87,32 @@ static void jsonEscapeInto(String &out, const char *s) {
   }
 }
 
+static void publishRestartButton(const String &dev) {
+  const Settings &cfg = settings();
+  String topic =
+      String(cfg.haPrefix) + F("/button/") + deviceId + F("/restart/config");
+  String p;
+  p.reserve(512);
+  p += F("{\"name\":\"Restart\",\"unique_id\":\"");
+  p += deviceId;
+  p += F("_restart\",\"command_topic\":\"");
+  jsonEscapeInto(p, commandTopic.c_str());
+  p += F("\",\"payload_press\":\"reboot\",\"retain\":false,"
+         "\"availability_topic\":\"");
+  jsonEscapeInto(p, availTopic.c_str());
+  p += F("\",\"device_class\":\"restart\",\"entity_category\":\"config\"");
+  p += dev;
+  p += '}';
+  mqtt.publish(topic.c_str(), p.c_str(), true);
+}
+
+static void removeRestartButton() {
+  const Settings &cfg = settings();
+  String topic =
+      String(cfg.haPrefix) + F("/button/") + deviceId + F("/restart/config");
+  mqtt.publish(topic.c_str(), "", true); // empty retained config = remove
+}
+
 static void publishDiscovery() {
   const Settings &cfg = settings();
   String dev;
@@ -112,6 +153,11 @@ static void publishDiscovery() {
     }
     mqtt.loop();
   }
+  if (cfg.mqttCommands) {
+    publishRestartButton(dev);
+  } else {
+    removeRestartButton();
+  }
   Serial.println(F("[MQTT] Home Assistant discovery published"));
 }
 
@@ -131,12 +177,14 @@ static void mqttTask(void *) {
   deviceId = String("caesium_") + mac;
   availTopic = String(cfg.mqttTopic) + F("/availability");
   stateTopic = String(cfg.mqttTopic) + F("/state");
+  commandTopic = String(cfg.mqttTopic) + F("/command");
   String clientId = String("caesium-") + mac;
 
   mqtt.setServer(cfg.mqttHost, cfg.mqttPort);
   mqtt.setBufferSize(1024);
   mqtt.setKeepAlive(30);
   mqtt.setSocketTimeout(5);
+  mqtt.setCallback(onMessage);
 
   uint32_t backoffS = 5;
   int64_t nextAttempt = 0, lastPublish = 0;
@@ -162,6 +210,12 @@ static void mqttTask(void *) {
           isConnected = true;
           backoffS = 5;
           mqtt.publish(availTopic.c_str(), "online", true);
+          if (cfg.mqttCommands) {
+            // Clear any retained command *before* subscribing, so a stray
+            // retained "reboot" can't put the board into a reboot loop.
+            mqtt.publish(commandTopic.c_str(), "", true);
+            mqtt.subscribe(commandTopic.c_str());
+          }
           if (cfg.haDiscovery) {
             publishDiscovery();
           }
@@ -180,6 +234,15 @@ static void mqttTask(void *) {
     } else {
       isConnected = true;
       mqtt.loop();
+      if (rebootRequested) {
+        // Say goodbye properly so Home Assistant shows "unavailable" at once
+        // instead of waiting for the broker's keepalive timeout.
+        mqtt.publish(availTopic.c_str(), "offline", true);
+        mqtt.loop();
+        mqtt.disconnect();
+        vTaskDelay(pdMS_TO_TICKS(300));
+        ESP.restart();
+      }
       if (now - lastPublish >= (int64_t)MQTT_PUBLISH_INTERVAL_S * 1000000LL) {
         publishState();
         lastPublish = now;

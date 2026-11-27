@@ -332,10 +332,13 @@ static void renderMain(const char *message, bool isError,
   }
   o += F("</div></div>");
   field(o, "Base topic", "mt", shown.mqttTopic, "text",
-        "State is published to &lt;base&gt;/state, availability to "
-        "&lt;base&gt;/availability.",
+        "State goes to &lt;base&gt;/state, availability to "
+        "&lt;base&gt;/availability; send <code>reboot</code> to "
+        "&lt;base&gt;/command to restart.",
         "maxlength=\"47\"");
   check(o, "Home Assistant discovery", "ha", shown.haDiscovery);
+  check(o, "Allow restart over MQTT (Restart button in Home Assistant)", "mc",
+        shown.mqttCommands);
   field(o, "Discovery prefix", "hp", shown.haPrefix, "text", nullptr,
         "maxlength=\"31\"");
   o += F("</section>");
@@ -556,6 +559,7 @@ static void handleSave() {
   if (!validTopic(mt, 47)) err += F("Base topic: no spaces, + or #, and no leading or trailing /.<br>");
   copyStr(s.mqttTopic, sizeof(s.mqttTopic), mt);
   s.haDiscovery = server.hasArg(F("ha"));
+  s.mqttCommands = server.hasArg(F("mc"));
   String hp = trimmedArg("hp");
   if (!validTopic(hp, 31)) err += F("Discovery prefix: no spaces, + or #, and no leading or trailing /.<br>");
   copyStr(s.haPrefix, sizeof(s.haPrefix), hp);

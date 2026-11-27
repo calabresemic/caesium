@@ -1,6 +1,7 @@
 #include "settings.h"
 
 #include <Preferences.h>
+#include <stddef.h>
 #include <mbedtls/sha256.h>
 
 #include "config.h"
@@ -8,7 +9,12 @@
 #define SETTINGS_NAMESPACE "caesium"
 #define SETTINGS_KEY "cfg"
 #define SETTINGS_MAGIC 0xCE5105u
-#define SETTINGS_VERSION 1
+#define SETTINGS_VERSION 2
+
+// Version 1 ended just before mqttCommands. Its blob is accepted and the
+// fields added since keep their defaults, so upgrading the firmware never
+// loses saved settings (or the admin password).
+#define SETTINGS_V1_PREFIX offsetof(Settings, mqttCommands)
 
 struct StoredSettings {
   uint32_t magic;
@@ -46,6 +52,7 @@ void defaultSettings(Settings &s) {
   copyStr(s.mqttTopic, sizeof(s.mqttTopic), DEFAULT_MQTT_TOPIC);
   s.haDiscovery = true;
   copyStr(s.haPrefix, sizeof(s.haPrefix), DEFAULT_HA_PREFIX);
+  s.mqttCommands = true;
 }
 
 static void hashPassword(const uint8_t salt[16], const char *password,
@@ -92,17 +99,32 @@ void loadSettings() {
     return;
   }
   StoredSettings st;
+  memset(&st, 0, sizeof(st));
   size_t n = p.getBytes(SETTINGS_KEY, &st, sizeof(st));
   p.end();
-  if (n == sizeof(st) && st.magic == SETTINGS_MAGIC &&
-      st.version == SETTINGS_VERSION && st.size == sizeof(Settings)) {
+  const size_t header = offsetof(StoredSettings, s);
+  bool ok = n >= header && st.magic == SETTINGS_MAGIC;
+  if (ok && st.version == SETTINGS_VERSION && st.size == sizeof(Settings) &&
+      n == sizeof(st)) {
     current = st.s;
-    // Belt and braces: never trust stored strings to be terminated.
-    current.hostname[sizeof(current.hostname) - 1] = '\0';
     Serial.println(F("[SETTINGS] Loaded saved settings"));
+  } else if (ok && st.version == 1 && st.size >= SETTINGS_V1_PREFIX &&
+             st.size <= sizeof(Settings) && n == header + st.size) {
+    // Older layout: take the fields it had, keep defaults for the rest.
+    memcpy(&current, &st.s, SETTINGS_V1_PREFIX);
+    Serial.println(F("[SETTINGS] Loaded saved settings (upgraded from v1)"));
   } else {
     Serial.println(F("[SETTINGS] No valid saved settings, using defaults"));
+    return;
   }
+  // Never trust stored strings to be terminated.
+  current.hostname[sizeof(current.hostname) - 1] = '\0';
+  for (auto &srv : current.ntpServers) srv[sizeof(srv) - 1] = '\0';
+  current.mqttHost[sizeof(current.mqttHost) - 1] = '\0';
+  current.mqttUser[sizeof(current.mqttUser) - 1] = '\0';
+  current.mqttPass[sizeof(current.mqttPass) - 1] = '\0';
+  current.mqttTopic[sizeof(current.mqttTopic) - 1] = '\0';
+  current.haPrefix[sizeof(current.haPrefix) - 1] = '\0';
 }
 
 const Settings &settings() { return current; }
