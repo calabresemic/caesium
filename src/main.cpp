@@ -21,6 +21,7 @@
 #include "gps_time.h"
 #include "mqtt.h"
 #include "ntp.h"
+#include "ota.h"
 #include "settings.h"
 #include "status.h"
 #include "web.h"
@@ -210,6 +211,7 @@ void setup() {
 
   loadSettings();
   const Settings &cfg = settings();
+  startOtaHealthCheck();
 
   if (!cfg.gpsEnabled) {
     Serial.println(F("[INIT] GPS turned off in settings; serving internet "

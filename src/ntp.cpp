@@ -23,6 +23,7 @@
 
 #include "config.h"
 #include "fallback_ntp.h"
+#include "ntp_clients.h"
 
 static struct udp_pcb *ntpPcb = NULL;
 
@@ -99,6 +100,7 @@ static void ntpRecvCallback(void *arg, struct udp_pcb *upcb, struct pbuf *p,
     return;
   }
 
+  uint8_t requestVersion = clientVersion; // as sent, for the client list
   if (clientVersion < 3) clientVersion = 3;
   if (clientVersion > 4) clientVersion = 4;
 
@@ -214,6 +216,11 @@ static void ntpRecvCallback(void *arg, struct udp_pcb *upcb, struct pbuf *p,
     udp_sendto(upcb, pOut, &clientAddr, clientPort);
     ntpResponses = ntpResponses + 1;
     pbuf_free(pOut);
+    // Bookkeeping only after the reply is on its way.
+    if (IP_IS_V4(&clientAddr)) {
+      recordNtpClient(ip4_addr_get_u32(ip_2_ip4(&clientAddr)), requestVersion,
+                      txPacket.stratum != NTP_STRATUM_UNSPECIFIED);
+    }
   }
 }
 

@@ -7,6 +7,9 @@
  *   POST /save         validate, store, reboot
  *   POST /reboot       reboot
  *   POST /reset        factory reset, reboot
+ *   GET  /clients.json NTP clients seen since boot
+ *   POST /clients/clear empty the client list
+ *   POST /update       firmware upload (multipart; token in the query string)
  *
  * Authentication is HTTP Basic, user "admin", password checked against a
  * salted SHA-256 in NVS. Every POST also carries a per-boot random token,
@@ -17,10 +20,13 @@
 #include "web.h"
 
 #include <ETH.h>
+#include <Update.h>
 #include <WebServer.h>
 #include <mbedtls/base64.h>
 
 #include "config.h"
+#include "ntp_clients.h"
+#include "ota.h"
 #include "settings.h"
 #include "status.h"
 
@@ -79,6 +85,10 @@ button.sec{background:transparent;color:var(--fg);border-color:var(--line)}butto
 .actions{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
 .msg{padding:10px 12px;border-radius:7px;margin:0 0 14px;border:1px solid var(--line)}
 .msg.err{border-color:var(--bad);color:var(--bad)}.msg.okm{border-color:var(--ok);color:var(--ok)}
+table{width:100%;border-collapse:collapse;font-size:14px;font-variant-numeric:tabular-nums}
+th{text-align:left;font-weight:500;color:var(--mute);font-size:12px;padding:6px 8px;border-bottom:1px solid var(--line)}
+td{padding:6px 8px;border-bottom:1px solid var(--line)}.tbl{overflow-x:auto}
+progress{width:100%;height:10px;margin:10px 0 4px}input[type=file]{font:inherit;margin:4px 0}
 </style></head><body><main>
 )HTML";
 
@@ -354,6 +364,40 @@ static void renderMain(const char *message, bool isError,
          "reboot</button><span class=\"hint\">NTP service pauses for a few "
          "seconds while the board restarts.</span></section></form>");
 
+  // NTP clients (table filled by script)
+  o += F("<section id=\"clients\"><h2>NTP clients</h2><div class=\"tbl\">"
+         "<table><thead><tr><th>Client</th><th>Requests</th><th>Polls every"
+         "</th><th>Last seen</th><th>First seen</th><th>NTP</th></tr></thead>"
+         "<tbody id=\"cl\"><tr><td colspan=\"6\">&hellip;</td></tr></tbody>"
+         "</table></div><p class=\"hint\" id=\"clnote\">Clients that have "
+         "asked for time since the board started.</p>"
+         "<form method=\"post\" action=\"/clients/clear\">");
+  hiddenToken(o);
+  o += F("<button class=\"sec\" type=\"submit\">Clear list</button></form>"
+         "</section>");
+
+  // Firmware
+  o += F("<section id=\"firmware\"><h2>Firmware</h2><p>Built ");
+  o += firmwareBuildTime();
+  o += F(" &middot; running from ");
+  o += firmwareSlot();
+  o += F("</p>");
+  if (otaPendingVerify()) {
+    o += F("<p class=\"warn\">Just updated: this firmware confirms itself "
+           "after a minute of running normally. If it crashes first, the "
+           "board goes back to the previous version.</p>");
+  }
+  o += F("<form onsubmit=\"return upload()\"><label for=\"fw\">Upload "
+         "<b>caesium-app-only.bin</b> (or <code>firmware.bin</code> from a "
+         "PlatformIO build)</label><input type=\"file\" id=\"fw\" "
+         "accept=\".bin\" required><progress id=\"fwbar\" max=\"100\" "
+         "value=\"0\" hidden></progress><p class=\"hint\" id=\"fwmsg\">"
+         "Settings are kept. The board reboots into the new firmware; if it "
+         "fails to start properly it rolls back by itself. NTP replies may be "
+         "a little slower during the upload.</p><div class=\"actions\">"
+         "<button type=\"submit\" id=\"fwbtn\">Install firmware</button>"
+         "</div></form></section>");
+
   // Maintenance
   o += F("<section><h2>Maintenance</h2><div class=\"actions\">"
          "<form method=\"post\" action=\"/reboot\">");
@@ -381,6 +425,28 @@ var u=s.uptime_s,d=Math.floor(u/86400),h=Math.floor(u%86400/3600),m=Math.floor(u
 set('s_up2',s.ntp_responses+' / '+(d?d+'d ':'')+h+'h '+m+'m');
 }).catch(()=>{})}
 poll();setInterval(poll,5000);
+function ago(s){return s<90?s+' s':s<5400?Math.round(s/60)+' min':s<172800?Math.round(s/3600)+' h':Math.round(s/86400)+' d'}
+function cell(tr,t,c){var td=document.createElement('td');td.textContent=t;if(c)td.className=c;tr.appendChild(td)}
+function clients(){fetch('/clients.json',{cache:'no-store'}).then(r=>r.json()).then(d=>{
+var b=document.getElementById('cl');b.textContent='';
+if(!d.clients.length){var tr=document.createElement('tr');cell(tr,'No clients yet','');tr.firstChild.colSpan=6;b.appendChild(tr)}
+d.clients.forEach(c=>{var tr=document.createElement('tr');cell(tr,c.ip);cell(tr,String(c.requests));
+cell(tr,c.interval_s?ago(c.interval_s):'—');cell(tr,ago(c.last_s)+' ago',c.last_s>3600?'warn':'');cell(tr,ago(c.first_s)+' ago');
+cell(tr,'v'+c.version+(c.synced?'':' (got unsynced)'),c.synced?'':'warn');b.appendChild(tr)});
+document.getElementById('clnote').textContent=d.clients.length+' client'+(d.clients.length==1?'':'s')+' since the board started'+(d.evicted?' (list full: '+d.evicted+' oldest dropped)':'')+'.';
+}).catch(()=>{})}
+clients();setInterval(clients,10000);
+function upload(){var f=document.getElementById('fw').files[0];if(!f)return false;
+var m=document.getElementById('fwmsg'),bar=document.getElementById('fwbar'),btn=document.getElementById('fwbtn');
+var x=new XMLHttpRequest();x.open('POST','/update?token=)JS");
+  o += csrfToken;
+  o += F(R"JS(');
+x.upload.onprogress=e=>{if(e.lengthComputable){bar.value=e.loaded/e.total*100;m.textContent='Uploading… '+Math.round(bar.value)+'%'}};
+x.onload=()=>{if(x.status==200){bar.value=100;m.className='hint ok';m.textContent='Installed. Rebooting into the new firmware…';
+setTimeout(function t(){fetch('/status.json',{cache:'no-store'}).then(r=>{if(r.ok)location.href='/#firmware';else setTimeout(t,2000)}).catch(()=>setTimeout(t,2000))},8000)}
+else{m.className='hint bad';m.textContent=x.responseText||('Upload failed ('+x.status+')');btn.disabled=false;bar.hidden=true}};
+x.onerror=()=>{m.className='hint bad';m.textContent='Upload failed: connection lost.';btn.disabled=false};
+var fd=new FormData();fd.append('firmware',f);bar.hidden=false;bar.value=0;btn.disabled=true;x.send(fd);return false}
 </script>)JS");
 
   sendPage(isError ? 400 : 200, o);
@@ -622,6 +688,121 @@ static void handleReset() {
   scheduleReboot(1500);
 }
 
+// ---------------------------------------------------------------- clients
+
+static void handleClients() {
+  if (!requireAuth()) return;
+  static NtpClientEntry list[NTP_CLIENT_SLOTS];
+  size_t n = getNtpClients(list, NTP_CLIENT_SLOTS);
+  int64_t now = esp_timer_get_time();
+  String o;
+  o.reserve(64 + n * 110);
+  o += F("{\"evicted\":");
+  o += String((unsigned long)getNtpClientEvictions());
+  o += F(",\"clients\":[");
+  for (size_t i = 0; i < n; i++) {
+    const NtpClientEntry &c = list[i];
+    char ip[16];
+    const uint8_t *b = (const uint8_t *)&c.ip; // network byte order
+    snprintf(ip, sizeof(ip), "%u.%u.%u.%u", b[0], b[1], b[2], b[3]);
+    uint32_t interval = c.requests > 1
+        ? (uint32_t)((c.lastUs - c.firstUs) / 1000000LL / (c.requests - 1))
+        : 0;
+    char row[160];
+    snprintf(row, sizeof(row),
+             "%s{\"ip\":\"%s\",\"requests\":%lu,\"first_s\":%lu,"
+             "\"last_s\":%lu,\"interval_s\":%lu,\"version\":%u,"
+             "\"synced\":%s}",
+             i ? "," : "", ip, (unsigned long)c.requests,
+             (unsigned long)((now - c.firstUs) / 1000000LL),
+             (unsigned long)((now - c.lastUs) / 1000000LL),
+             (unsigned long)interval, c.version, c.synced ? "true" : "false");
+    o += row;
+  }
+  o += F("]}");
+  server.sendHeader(F("Cache-Control"), F("no-store"));
+  server.send(200, F("application/json"), o);
+}
+
+static void handleClientsClear() {
+  if (!requireAuth() || !checkToken()) return;
+  clearNtpClients();
+  server.sendHeader(F("Location"), F("/#clients"));
+  server.send(303);
+}
+
+// ---------------------------------------------------------------- firmware update
+
+static bool otaAllowed = false;  // auth + token checked when the upload began
+static String otaError;
+static size_t otaBytes = 0;
+
+static void otaFail(const char *msg) {
+  if (otaError.length() == 0) otaError = msg;
+  if (Update.isRunning()) Update.abort();
+}
+
+static void handleUpdateUpload() {
+  HTTPUpload &up = server.upload();
+  switch (up.status) {
+  case UPLOAD_FILE_START:
+    otaError = "";
+    otaBytes = 0;
+    otaAllowed = adminPasswordSet(settings()) && authorized() &&
+                 server.arg(F("token")) == csrfToken;
+    if (!otaAllowed) return; // body is read and discarded
+    Serial.printf("[OTA] Receiving %s\n", up.filename.c_str());
+    if (!Update.begin(UPDATE_SIZE_UNKNOWN, U_FLASH)) {
+      otaFail(Update.errorString());
+    }
+    break;
+  case UPLOAD_FILE_WRITE:
+    if (!otaAllowed || otaError.length()) return;
+    if (otaBytes == 0) {
+      const char *bad = checkFirmwareHeader(up.buf, up.currentSize);
+      if (bad) {
+        otaFail(bad);
+        return;
+      }
+    }
+    if (Update.write(up.buf, up.currentSize) != up.currentSize) {
+      otaFail(Update.errorString());
+      return;
+    }
+    otaBytes += up.currentSize;
+    break;
+  case UPLOAD_FILE_END:
+    if (!otaAllowed || otaError.length()) return;
+    if (otaBytes == 0) {
+      otaFail("The file was empty.");
+    } else if (!Update.end(true)) { // verifies the image, then selects it
+      otaFail(Update.errorString());
+    }
+    break;
+  case UPLOAD_FILE_ABORTED:
+    otaFail("The upload was interrupted.");
+    break;
+  }
+}
+
+static void handleUpdateDone() {
+  if (!otaAllowed) {
+    if (!requireAuth()) return;
+    server.send(403, F("text/plain"),
+                F("Form expired (the board rebooted). Reload the page and try "
+                  "again."));
+    return;
+  }
+  if (otaError.length()) {
+    Serial.printf("[OTA] Rejected: %s\n", otaError.c_str());
+    server.send(400, F("text/plain"), otaError);
+    return;
+  }
+  Serial.printf("[OTA] Installed %u bytes, rebooting\n", (unsigned)otaBytes);
+  server.send(200, F("text/plain"), F("OK"));
+  scheduleReboot(1000);
+}
+
 // ---------------------------------------------------------------- serial console
 
 static void serialConsole() {
@@ -683,6 +864,9 @@ void startWebServer() {
   server.on("/save", HTTP_POST, handleSave);
   server.on("/reboot", HTTP_POST, handleReboot);
   server.on("/reset", HTTP_POST, handleReset);
+  server.on("/clients.json", HTTP_GET, handleClients);
+  server.on("/clients/clear", HTTP_POST, handleClientsClear);
+  server.on("/update", HTTP_POST, handleUpdateDone, handleUpdateUpload);
   server.onNotFound([]() { server.send(404, F("text/plain"), F("Not found")); });
   server.begin();
 

@@ -70,6 +70,12 @@ Saving validates everything, stores it in flash (NVS) and reboots. Values in `sr
 
 The web server and MQTT client run as low-priority tasks on core 0, so they can't delay the GPS loop (core 1) or NTP replies (lwIP's tcpip_thread). Basic auth isn't encrypted: keep the page on a management VLAN. mDNS has been removed; use the IP address.
 
+**NTP clients:** the page lists every client that has asked for time since boot (up to 64, least recently seen dropped first): requests, typical poll interval, first/last seen, NTP version, and whether it was answered while unsynchronized.
+
+**Firmware updates:** upload `firmware.bin` (`caesium-app-only.bin` in releases) in the Firmware section. Settings are kept. The page refuses anything that isn't an ESP32 application image, including the full USB image. After an update the new firmware is on probation: it confirms itself after 60 s of running with the network up; if it crashes first the bootloader returns to the previous version, and if the network doesn't come up within 5 minutes it rolls back by itself.
+
+**Flashing over USB:** to update without losing settings, write only the app at 0x10000: `esptool.py --chip esp32 write_flash 0x10000 firmware.bin`. A merged full image written at 0x0 also overwrites the settings partition (0x9000) with blank padding, so use it only for a blank board or a deliberate wipe.
+
 **Locked out?** Connect USB at 115200 baud and type `factory-reset` (also: `status`, `reboot`).
 
 ## MQTT
