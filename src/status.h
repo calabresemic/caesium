@@ -2,6 +2,7 @@
 #define CAESIUM_STATUS_H
 
 #include <Arduino.h>
+#include "gnss_sats.h"
 
 /** One consistent snapshot of what the server is doing, for web and MQTT. */
 struct DeviceStatus {
@@ -34,6 +35,11 @@ struct DeviceStatus {
   uint32_t ntpResponses;
   uint32_t ntpClients;    // distinct clients in the last hour
   uint32_t freeHeap;
+
+  // Satellites per constellation (from NAV-SAT), when the GPS is detected
+  bool constellationsFresh;
+  ConstellationInfo constellations[GNSS_COUNT];
+  char gnssUsed[96];      // e.g. "GPS 7, Galileo 6, BeiDou 5"
   const char *resetReason; // why the board last restarted
 };
 

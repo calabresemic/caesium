@@ -2,8 +2,9 @@
  * Caesium - GPS-disciplined NTP Time Server
  *
  * This firmware implements a precise time source using:
- * - u-blox M9/M10 GPS module for time reference (via UART), e.g. SparkFun
- *   NEO-M9N or MAX-M10S. Uses SparkFun u-blox GNSS v3 (Configuration Interface).
+ * - u-blox M10 GNSS module (SparkFun MAX-M10S) for time reference, via UART
+ *   at the M10's default 9600 baud, configured with the SparkFun u-blox
+ *   GNSS v3 library (Configuration Interface: VALGET/VALSET).
  * - PPS (Pulse Per Second) interrupt for microsecond accuracy
  * - ESP32-PoE-ISO (Olimex) as the microcontroller
  *
@@ -18,6 +19,7 @@
 
 #include "log.h"
 #include "gps_diag.h"
+#include "gnss_sats.h"
 #include <SparkFun_u-blox_GNSS_v3.h>
 #include "config.h"
 #include "fallback_ntp.h"
@@ -78,22 +80,19 @@ static void emitTimebasePulse() {
 #endif // TIMEBASE_PULSE
 
 // GPS module instance
-SFE_UBLOX_GNSS_SERIAL myGNSS; // v3 library: Configuration Interface (M9/M10/F9)
+SFE_UBLOX_GNSS_SERIAL myGNSS;
 
 // UART pins for GNSS module (ESP32-PoE-ISO Serial1)
 // TX1=GPIO4 (ESP32 TX -> GNSS RX), RX1=GPIO36 (GNSS TX -> ESP32 RX)
 #define GPS_TX_PIN 4
 #define GPS_RX_PIN 36
-#define GPS_BAUD 38400
+#define GPS_BAUD 9600 // u-blox M10 factory default
 
 // Ethernet connection state
 static bool ntpServerStarted = false;
 
 // True once the GPS module has answered and been configured
 static bool gpsPresent = false;
-
-// UART baud rate in use; changes if the diagnosis hears the module at another
-static uint32_t gpsBaud = GPS_BAUD;
 
 bool gpsModuleDetected() { return gpsPresent; }
 
@@ -140,8 +139,7 @@ void onEthEvent(arduino_event_id_t event) {
 
 // Configure the GPS TimePulse (PPS) output
 void configureTimePulse() {
-  // Configuration Interface (VALSET) keys: works on u-blox M9, M10 and F9.
-  // The M10 no longer supports the old UBX-CFG-TP5 message.
+  // Configuration Interface (VALSET) keys; the M10 has no UBX-CFG-TP5.
   Log.println(F("[GPS] Configuring TimePulse (PPS)..."));
   bool ok = myGNSS.newCfgValset(VAL_LAYER_RAM_BBR);
   ok &= myGNSS.addCfgValset(UBLOX_CFG_TP_TP1_ENA, 1);           // enable TIMEPULSE
@@ -192,19 +190,18 @@ static bool setupGps() {
   // Configure PPS output on GPS module
   configureTimePulse();
 
+  // Which constellations are on, and periodic satellite reports
+  setupGnssSats(myGNSS);
+
   gpsPresent = true;
   return true;
 }
 
 // setupGps(), and if the module doesn't answer, work out why from the wires
-// (logged as [GPSDIAG]). If it is heard at another baud rate, retry at that.
+// (logged as [GPSDIAG] and shown on the status page).
 static bool findGps() {
   if (setupGps()) return true;
-  uint32_t heard = gpsDiagnoseUart(GPS_RX_PIN, GPS_TX_PIN, gpsBaud);
-  if (heard && heard != gpsBaud) {
-    gpsBaud = heard;
-    return setupGps();
-  }
+  gpsDiagnoseUart(GPS_RX_PIN, GPS_TX_PIN, GPS_BAUD);
   return false;
 }
 
@@ -231,7 +228,8 @@ void setup() {
   } else {
     // Initialize GPS via UART (Serial1)
     Log.println(F("[INIT] Starting GNSS UART..."));
-    Serial1.begin(gpsBaud, SERIAL_8N1, GPS_RX_PIN, GPS_TX_PIN);
+    Serial1.setRxBufferSize(1024); // room for a NAV-SAT report between loop() passes
+    Serial1.begin(GPS_BAUD, SERIAL_8N1, GPS_RX_PIN, GPS_TX_PIN);
 
     // Initialize PPS interrupt (harmless if no module is attached yet)
     initGpsTime(PPS_PIN);

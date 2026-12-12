@@ -9,12 +9,11 @@
  * wrong baud rate, or the module talking but not hearing us. The verdict is
  * logged when it changes (and every 10 minutes while it stays the same).
  *
- * Leaves Serial1 running on rxPin/txPin at the returned baud rate, or at
- * `baud` if nothing readable was heard.
+ * Leaves Serial1 running on rxPin/txPin at `baud`.
  *
- * @return baud rate at which valid NMEA or UBX was heard on rxPin, or 0.
+ * @return true if valid NMEA or UBX was heard on rxPin.
  */
-uint32_t gpsDiagnoseUart(int rxPin, int txPin, uint32_t baud);
+bool gpsDiagnoseUart(int rxPin, int txPin, uint32_t baud);
 
 /** Short summary of the last diagnosis ("" until one has run). */
 const char *gpsDiagSummary();

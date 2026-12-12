@@ -89,6 +89,7 @@ button.sec{background:transparent;color:var(--fg);border-color:var(--line)}butto
 .msg{padding:10px 12px;border-radius:7px;margin:0 0 14px;border:1px solid var(--line)}
 .msg.err{border-color:var(--bad);color:var(--bad)}.msg.okm{border-color:var(--ok);color:var(--ok)}
 table{width:100%;border-collapse:collapse;font-size:14px;font-variant-numeric:tabular-nums}
+td.mute{color:var(--mute)}
 th{text-align:left;font-weight:500;color:var(--mute);font-size:12px;padding:6px 8px;border-bottom:1px solid var(--line)}
 td{padding:6px 8px;border-bottom:1px solid var(--line)}.tbl{overflow-x:auto}
 progress{width:100%;height:10px;margin:10px 0 4px}
@@ -279,6 +280,12 @@ static void renderMain(const char *message, bool isError,
          "<div><div class=\"k\">NTP replies / uptime</div><div class=\"v\" id=\"s_up2\">&hellip;</div></div>"
          "</div><p class=\"hint\" id=\"s_gpsdiag\" style=\"display:none\"></p></section>");
 
+  // Satellites per constellation (filled by the script; hidden without a GPS)
+  o += F("<section id=\"satsec\" style=\"display:none\"><h2>Satellites</h2>"
+         "<table><thead><tr><th>Constellation</th><th>Used</th><th>Heard</th>"
+         "<th>Signal</th></tr></thead><tbody id=\"sats\"></tbody></table>"
+         "<p class=\"hint\" id=\"satnote\"></p></section>");
+
   o += F("<form method=\"post\" action=\"/save\" autocomplete=\"off\">");
   hiddenToken(o);
 
@@ -436,12 +443,21 @@ set('s_src',{gps:'GPS',internet:'Internet',unsynchronized:'Not synced'}[s.source
 set('s_str',s.stratum?String(s.stratum):'—');
 set('s_gps',!s.gps_enabled?'Off':!s.gps_detected?'Not detected':s.gps_locked?'Locked, '+s.gps_satellites+' sats':s.gps_fix+', '+s.gps_satellites+' sats',s.gps_locked?'ok':s.gps_enabled?'warn':'');
 var gd=document.getElementById('s_gpsdiag');gd.textContent=s.gps_diag?'GPS wiring check: '+s.gps_diag:'';gd.style.display=s.gps_diag?'':'none';
+sats(s);
 set('s_up',!s.fallback_enabled?'Off':s.fallback_valid?s.upstream+' ('+s.upstream_delay_ms+' ms)':'No sample yet',s.fallback_valid?'':'warn');
 set('s_mqtt',!s.mqtt_enabled?'Off':s.mqtt_connected?'Connected':'Not connected',s.mqtt_enabled?(s.mqtt_connected?'ok':'bad'):'');
 var u=s.uptime_s,d=Math.floor(u/86400),h=Math.floor(u%86400/3600),m=Math.floor(u%3600/60);
 set('s_up2',s.ntp_responses+' / '+(d?d+'d ':'')+h+'h '+m+'m');
 }).catch(()=>{})}
 poll();setInterval(poll,5000);
+function sats(s){var sec=document.getElementById('satsec'),c=s.constellations;sec.style.display=c?'':'none';if(!c)return;
+var tb=document.getElementById('sats');tb.textContent='';var fresh=c.some(x=>'used' in x);
+c.forEach(x=>{var tr=document.createElement('tr');cell(tr,x.name);
+if(!x.enabled){cell(tr,'Off','mute');cell(tr,'');cell(tr,'')}
+else if(!fresh){cell(tr,'…');cell(tr,'…');cell(tr,'…')}
+else{cell(tr,String(x.used),x.used?'':'mute');cell(tr,String(x.heard),x.heard?'':'mute');cell(tr,x.used?x.cno+' dB-Hz':'—','mute')}
+tb.appendChild(tr)});
+document.getElementById('satnote').textContent=fresh?'Updated every 10 s. Signal is the average strength of the satellites in use; above 30 dB-Hz is good.':'Waiting for the first satellite report (every 10 s).'}
 function ago(s){return s<90?s+' s':s<5400?Math.round(s/60)+' min':s<172800?Math.round(s/3600)+' h':Math.round(s/86400)+' d'}
 function cell(tr,t,c){var td=document.createElement('td');td.textContent=t;if(c)td.className=c;tr.appendChild(td)}
 function clients(){fetch('/clients.json',{cache:'no-store'}).then(r=>r.json()).then(d=>{

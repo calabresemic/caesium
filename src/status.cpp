@@ -5,6 +5,7 @@
 #include "fallback_ntp.h"
 #include "log.h"
 #include "gps_diag.h"
+#include "gnss_sats.h"
 #include "gps_time.h"
 #include "config.h"
 #include "ntp.h"
@@ -42,6 +43,10 @@ void getDeviceStatus(DeviceStatus &st) {
   if (lastPvt == 0 || now - lastPvt > 5000000LL) {
     st.gpsFix = 0; // no recent receiver report
     st.gpsSats = 0;
+  }
+  if (st.gpsDetected) {
+    st.constellationsFresh = getConstellations(st.constellations);
+    gnssUsedSummary(st.gnssUsed, sizeof(st.gnssUsed));
   }
   uint32_t cal = getCrystalCalibration();
   st.crystalCalibrated = cal != 0;
@@ -122,7 +127,7 @@ static void jsonBool(String &out, const char *key, bool val) {
 
 String deviceStatusJson(const DeviceStatus &st) {
   String o;
-  o.reserve(640);
+  o.reserve(1200);
   o += '{';
   jsonStr(o, "source", st.source);
   jsonNum(o, "stratum", st.stratum);
@@ -131,6 +136,25 @@ String deviceStatusJson(const DeviceStatus &st) {
   jsonBool(o, "gps_locked", st.gpsLocked);
   jsonStr(o, "gps_fix", gpsFixName(st.gpsFix));
   jsonNum(o, "gps_satellites", st.gpsSats);
+  if (st.gpsDetected) {
+    jsonStr(o, "gnss_used", st.gnssUsed);
+    o += "\"constellations\":[";
+    for (int i = 0; i < GNSS_COUNT; i++) {
+      const ConstellationInfo &c = st.constellations[i];
+      o += '{';
+      jsonStr(o, "name", c.name);
+      jsonBool(o, "enabled", c.enabled);
+      if (st.constellationsFresh) {
+        jsonNum(o, "used", c.used);
+        jsonNum(o, "heard", c.heard);
+        jsonNum(o, "cno", c.cno);
+      }
+      o.setCharAt(o.length() - 1, '}');
+      o += ',';
+    }
+    o.setCharAt(o.length() - 1, ']');
+    o += ',';
+  }
   if (st.crystalCalibrated) {
     jsonNum(o, "crystal_ppm", st.crystalPpm);
   }

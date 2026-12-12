@@ -2,7 +2,7 @@
 
 > **Disclaimer:** This is a hobby/learning project. It works well enough for home lab use, but has not been rigorously validated for production or safety-critical timekeeping. There may be bugs.
 
-Homebrew Stratum-1 NTP server using an ESP32-PoE-ISO and SparkFun NEO-M9N GPS module.
+Homebrew Stratum-1 NTP server using an ESP32-PoE-ISO and a SparkFun MAX-M10S (u-blox M10) GNSS module.
 
 I built this because I got bored and wanted to try to build an accurate NTP server for using on my local network. There are probably some valid use cases for this such as machines needing higher accurate time than can be provided over the network. I didn't really have a good use case other than that it seemed cool to build a stratum 1 time server.
 
@@ -24,7 +24,7 @@ I built this because I got bored and wanted to try to build an accurate NTP serv
 | Part | Notes |
 |------|-------|
 | [Olimex ESP32-PoE-ISO](https://www.olimex.com/Products/IoT/ESP32/ESP32-POE-ISO/open-source-hardware) | ESP32 with hardware Ethernet (LAN8720 PHY). May work on other ESP32 boards but wired Ethernet is important for low-jitter NTP. |
-| [SparkFun NEO-M9N GPS Breakout (SMA)](https://www.sparkfun.com/sparkfun-gps-breakout-neo-m9n-sma-qwiic.html) | u-blox NEO-M9N with PPS output. The SparkFun MAX-M10S (GPS-18037) also works. Any u-blox M9 or M10 module should work; M8 and older are not supported because the firmware configures the module with the newer VALSET interface. |
+| [SparkFun MAX-M10S GNSS Breakout](https://www.sparkfun.com/products/18037) | u-blox M10 receiver with PPS output (GPS-18037). The firmware is written for the M10: its 9600 baud default and its configuration keys. |
 | [GPS Antenna (SMA)](https://www.adafruit.com/product/960) | Any active or passive GPS antenna with SMA connector. |
 | Steel plate / ground plane | Improves GPS antenna reception. A metal shelf or mounting plate works. |
 
@@ -146,9 +146,10 @@ A 28.8-day soak (4119 samples) showed no loss of sync, and left one puzzle: Caes
 - Forwards leap second warnings from GPS to NTP clients per RFC 5905 (very difficult to test since the next second isn't till an unannounced future time, so may be buggy. Speaking of - I may have some insider info, so if you want to bet on Polymarket shoot me a DM)
 - Crystal drift is measured against PPS and compensated in sub-second interpolation
 - Without hardware MAC-layer timestamping, expect ~1-3ms offset on wired LAN. Measured more carefully since: the device's own contribution is bounded at **0.25 ms** by `|bias| <= delay/2`, and its time base tracks its own PPS to **5 µs**. Most of what you see beyond that is the network path, not the device
-- GPS UART runs at 38400 baud (the M9 and M10 default), UBX protocol only
-- If the module doesn't answer, the firmware checks the two UART wires and says why on the Logs page and in the status box (`[GPSDIAG]` lines): no signal, TX and RX swapped, a broken ESP TX wire, or a different baud rate (which it then switches to)
-- The module is configured through the u-blox Configuration Interface (VALGET/VALSET). M10 modules dropped the legacy UBX-CFG-PRT/TP5 messages, which is why the firmware uses the v3 SparkFun library
+- GPS UART runs at 9600 baud (the M10 default), UBX protocol only
+- If the module doesn't answer, the firmware checks the two UART wires and says why on the Logs page and in the status box (`[GPSDIAG]` lines): no signal, TX and RX swapped, a broken ESP TX wire, or an unreadable signal
+- The module is configured through the u-blox Configuration Interface (VALGET/VALSET) with the v3 SparkFun library; the M10 has none of the legacy UBX-CFG-PRT/TP5 messages
+- The web page's Satellites table shows, for each constellation (GPS, Galileo, BeiDou, GLONASS, QZSS, SBAS), whether it is enabled in the module, how many satellites are used in the fix, how many are heard, and their average signal strength. It comes from a UBX-NAV-SAT report every 10 s; the same mix is in `status.json` (`constellations`, `gnss_used`) and in Home Assistant as "Satellites by constellation"
 - I saw pretty high variability on wireless connections. Since resolved: it is the network, not the firmware. Measuring the same device over Wi-Fi vs wired gives offset sd 0.901 ms vs 0.207 ms and a delay floor of 2.80 ms vs 1.05 ms, while the device-side processing time (T3-T2) reads an identical ~26 µs on both. Use a wired client for anything you intend to trust.
 
 ## License

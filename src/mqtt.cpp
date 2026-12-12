@@ -55,9 +55,12 @@ static const Entity ENTITIES[] = {
     {"binary_sensor", "gps_locked", "GPS locked",
      "{{ 'ON' if value_json.gps_locked else 'OFF' }}",
      ",\"icon\":\"mdi:crosshairs-gps\""},
-    {"sensor", "gps_satellites", "GPS satellites",
+    {"sensor", "gps_satellites", "Satellites used",
      "{{ value_json.gps_satellites }}",
      ",\"state_class\":\"measurement\",\"icon\":\"mdi:satellite-variant\""},
+    {"sensor", "gnss_used", "Satellites by constellation",
+     "{{ value_json.gnss_used if value_json.gnss_used else None }}",
+     ",\"icon\":\"mdi:earth\""},
     {"sensor", "gps_fix", "GPS fix", "{{ value_json.gps_fix }}",
      ",\"icon\":\"mdi:map-marker-radius\""},
     {"sensor", "upstream", "Upstream server",
@@ -190,7 +193,7 @@ static void mqttTask(void *) {
   String clientId = String("caesium-") + mac;
 
   mqtt.setServer(cfg.mqttHost, cfg.mqttPort);
-  mqtt.setBufferSize(1024);
+  mqtt.setBufferSize(2048);
   mqtt.setKeepAlive(30);
   mqtt.setSocketTimeout(5);
   mqtt.setCallback(onMessage);

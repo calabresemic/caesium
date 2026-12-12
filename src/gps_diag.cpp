@@ -6,7 +6,7 @@
  * Step 1: with the UART released, sample both pins as plain inputs for a bit
  *         over a second (the module sends a burst of NMEA every second) and
  *         count edges. This needs no baud rate and also catches swapped wires.
- * Step 2: if the RX pin is toggling, open the UART at each likely baud rate
+ * Step 2: if the RX pin is toggling, open the UART at the M10's 9600 baud
  *         and look for NMEA ("$G...") or UBX (0xB5 0x62) traffic.
  */
 #include <Arduino.h>
@@ -26,10 +26,9 @@ struct ByteScan {
 
 enum Verdict {
   V_NONE,
-  V_OTHER_BAUD,  // readable at a different baud rate: switching to it
   V_NO_ANSWER,   // module talks, but doesn't answer our commands
   V_SWAPPED,     // traffic on the ESP's TX pin instead of RX
-  V_NOISE,       // RX toggles but nothing readable at any baud rate
+  V_NOISE,       // RX toggles but nothing readable
   V_IDLE_HIGH,   // RX connected to something idle (high) that never sends
   V_SILENT_LOW,  // RX low, no traffic: wire not reaching it / no power
 };
@@ -103,47 +102,30 @@ const char *lineName(const LineActivity &a) {
 
 const char *gpsDiagSummary() { return summary; }
 
-uint32_t gpsDiagnoseUart(int rxPin, int txPin, uint32_t baud) {
+bool gpsDiagnoseUart(int rxPin, int txPin, uint32_t baud) {
   // Step 1: raw line activity, UART released so neither pin is driven.
   Serial1.end();
   LineActivity rx = sampleLine(rxPin, kSampleMs);
   LineActivity tx = sampleLine(txPin, kSampleMs);
 
   // Step 2: look for readable traffic on RX.
-  uint32_t found = 0;
-  uint32_t scanned[4];
-  ByteScan scans[4];
-  int nScans = 0;
+  bool scanned = false, heard = false;
+  ByteScan scan = {0, 0, 0, 0};
   if (rx.edges >= kActiveEdges) {
-    const uint32_t tryBauds[] = {baud, 38400, 9600, 115200};
-    for (uint32_t b : tryBauds) {
-      bool dup = false;
-      for (int i = 0; i < nScans; i++) dup |= scanned[i] == b;
-      if (dup) continue;
-      scanned[nScans] = b;
-      scans[nScans] = scanBaud(rxPin, txPin, b);
-      if (readable(scans[nScans++])) {
-        found = b;
-        break;
-      }
-    }
+    scan = scanBaud(rxPin, txPin, baud);
+    scanned = true;
+    heard = readable(scan);
   }
 
   Serial1.end();
-  Serial1.begin(found ? found : baud, SERIAL_8N1, rxPin, txPin);
+  Serial1.begin(baud, SERIAL_8N1, rxPin, txPin);
 
   Verdict v;
-  if (found && found != baud) {
-    v = V_OTHER_BAUD;
-    snprintf(summary, sizeof(summary),
-             "Module is sending at %lu baud, not %lu: switching to %lu",
-             (unsigned long)found, (unsigned long)baud, (unsigned long)found);
-  } else if (found) {
+  if (heard) {
     v = V_NO_ANSWER;
     snprintf(summary, sizeof(summary),
-             "Module is sending (heard it at %lu baud) but doesn't answer: "
-             "check the ESP TX wire (UEXT pin 3, GPIO%d) to the GPS RX pin",
-             (unsigned long)found, txPin);
+             "Module is sending but doesn't answer: check the ESP TX wire "
+             "(UEXT pin 3, GPIO%d) to the GPS RX pin", txPin);
   } else if (rx.edges < kActiveEdges && tx.edges >= kActiveEdges) {
     v = V_SWAPPED;
     snprintf(summary, sizeof(summary),
@@ -152,8 +134,9 @@ uint32_t gpsDiagnoseUart(int rxPin, int txPin, uint32_t baud) {
   } else if (rx.edges >= kActiveEdges) {
     v = V_NOISE;
     snprintf(summary, sizeof(summary),
-             "Signal on GPIO%d but not readable at 9600/38400/115200 baud: "
-             "loose wire, missing ground, or not a u-blox UART", rxPin);
+             "Signal on GPIO%d but not readable at %lu baud: loose wire, "
+             "missing ground, or the module's baud rate was changed",
+             rxPin, (unsigned long)baud);
   } else if (rx.highPct >= 95) {
     v = V_IDLE_HIGH;
     snprintf(summary, sizeof(summary),
@@ -176,16 +159,15 @@ uint32_t gpsDiagnoseUart(int rxPin, int txPin, uint32_t baud) {
     Log.printf("[GPSDIAG] GPIO%d (ESP TX -> GPS RX): %s, %lu edges, %lu%% high\n",
                txPin, lineName(tx), (unsigned long)tx.edges,
                (unsigned long)tx.highPct);
-    for (int i = 0; i < nScans; i++) {
-      Log.printf("[GPSDIAG] %6lu baud: %lu bytes, %lu%% printable, %lu NMEA "
+    if (scanned) {
+      Log.printf("[GPSDIAG] %lu baud: %lu bytes, %lu%% printable, %lu NMEA "
                  "starts, %lu UBX syncs\n",
-                 (unsigned long)scanned[i], (unsigned long)scans[i].bytes,
-                 (unsigned long)(scans[i].bytes
-                                     ? scans[i].printable * 100 / scans[i].bytes
-                                     : 0),
-                 (unsigned long)scans[i].nmea, (unsigned long)scans[i].ubx);
+                 (unsigned long)baud, (unsigned long)scan.bytes,
+                 (unsigned long)(scan.bytes ? scan.printable * 100 / scan.bytes
+                                            : 0),
+                 (unsigned long)scan.nmea, (unsigned long)scan.ubx);
     }
     Log.printf("[GPSDIAG] %s\n", summary);
   }
-  return found;
+  return heard;
 }
