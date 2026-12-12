@@ -1,4 +1,5 @@
 #include "log.h"
+#include "net_ready.h"
 #include "mqtt.h"
 
 #include <ETH.h>
@@ -58,9 +59,6 @@ static const Entity ENTITIES[] = {
     {"sensor", "gps_satellites", "Satellites used",
      "{{ value_json.gps_satellites }}",
      ",\"state_class\":\"measurement\",\"icon\":\"mdi:satellite-variant\""},
-    {"sensor", "gnss_used", "Satellites by constellation",
-     "{{ value_json.gnss_used if value_json.gnss_used else None }}",
-     ",\"icon\":\"mdi:earth\""},
     {"sensor", "gps_fix", "GPS fix", "{{ value_json.gps_fix }}",
      ",\"icon\":\"mdi:map-marker-radius\""},
     {"sensor", "upstream", "Upstream server",
@@ -158,7 +156,8 @@ static void publishDiscovery() {
   }
   // Entities from earlier firmware: an empty retained config removes them
   // from Home Assistant instead of leaving them "unavailable".
-  static const char *const RETIRED[] = {"sensor/%s/ntp_responses/config"};
+  static const char *const RETIRED[] = {"sensor/%s/ntp_responses/config",
+                                        "sensor/%s/gnss_used/config"};
   for (const char *fmt : RETIRED) {
     char t[128];
     snprintf(t, sizeof(t), fmt, deviceId.c_str());
@@ -176,7 +175,7 @@ static void publishDiscovery() {
 static void publishState() {
   DeviceStatus st;
   getDeviceStatus(st);
-  String json = deviceStatusJson(st);
+  String json = deviceStatusJson(st, false); // no per-constellation detail: it churns
   mqtt.publish(stateTopic.c_str(), json.c_str(), true);
 }
 
@@ -205,7 +204,7 @@ static void mqttTask(void *) {
 
   for (;;) {
     int64_t now = esp_timer_get_time();
-    if (!ETH.hasIP()) {
+    if (!ETH.hasIP() || !networkSettled()) {
       isConnected = false;
       vTaskDelay(pdMS_TO_TICKS(1000));
       continue;

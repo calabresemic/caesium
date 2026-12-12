@@ -125,7 +125,7 @@ static void jsonBool(String &out, const char *key, bool val) {
   out += ',';
 }
 
-String deviceStatusJson(const DeviceStatus &st) {
+String deviceStatusJson(const DeviceStatus &st, bool includeSatellites) {
   String o;
   o.reserve(1200);
   o += '{';
@@ -136,7 +136,7 @@ String deviceStatusJson(const DeviceStatus &st) {
   jsonBool(o, "gps_locked", st.gpsLocked);
   jsonStr(o, "gps_fix", gpsFixName(st.gpsFix));
   jsonNum(o, "gps_satellites", st.gpsSats);
-  if (st.gpsDetected) {
+  if (st.gpsDetected && includeSatellites) {
     jsonStr(o, "gnss_used", st.gnssUsed);
     o += "\"constellations\":[";
     for (int i = 0; i < GNSS_COUNT; i++) {

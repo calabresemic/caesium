@@ -46,7 +46,9 @@ struct DeviceStatus {
 void getDeviceStatus(DeviceStatus &st);
 
 /** Flat JSON object; also the MQTT state payload. */
-String deviceStatusJson(const DeviceStatus &st);
+// includeSatellites: per-constellation detail (web page and status.json;
+// left out of the MQTT state, where it changes every report)
+String deviceStatusJson(const DeviceStatus &st, bool includeSatellites = true);
 
 /** Human label for a u-blox fix type. */
 const char *gpsFixName(uint8_t fixType);

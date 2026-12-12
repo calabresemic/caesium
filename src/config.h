@@ -96,4 +96,12 @@
 #define MQTT_PUBLISH_INTERVAL_S 30
 #endif
 
+// After Ethernet gets an IP address, wait this long before the first MQTT
+// connection and the first internet time lookup. Right after link-up the
+// network can't carry traffic yet for a few seconds (the switch port and the
+// router's ARP are still settling), so the first attempts always failed.
+#ifndef NETWORK_SETTLE_S
+#define NETWORK_SETTLE_S 8
+#endif
+
 #endif // CAESIUM_CONFIG_H

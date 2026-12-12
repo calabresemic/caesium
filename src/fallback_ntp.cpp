@@ -18,6 +18,7 @@
  */
 
 #include "log.h"
+#include "net_ready.h"
 #include "fallback_ntp.h"
 
 #include <ETH.h>
@@ -280,7 +281,7 @@ __attribute__((unused)) static void fallbackTask(void *) {
       vTaskDelay(pdMS_TO_TICKS(1000));
       continue;
     }
-    if (!ETH.hasIP()) {
+    if (!ETH.hasIP() || !networkSettled()) {
       vTaskDelay(pdMS_TO_TICKS(1000));
       continue;
     }

@@ -20,6 +20,7 @@
 #include "log.h"
 #include "gps_diag.h"
 #include "gnss_sats.h"
+#include "net_ready.h"
 #include <SparkFun_u-blox_GNSS_v3.h>
 #include "config.h"
 #include "fallback_ntp.h"
@@ -113,6 +114,9 @@ void onEthEvent(arduino_event_id_t event) {
                   ETH.localIP().toString().c_str(), ETH.macAddress().c_str(),
                   ETH.linkSpeed(),
                   ETH.fullDuplex() ? "Full Duplex" : "Half Duplex");
+    markNetworkUp(true);
+    Log.printf("[NET] Letting the network settle for %d s before MQTT and "
+               "internet time\n", NETWORK_SETTLE_S);
     if (!ntpServerStarted) {
       initNtpServer();
       ntpServerStarted = true;
@@ -124,7 +128,13 @@ void onEthEvent(arduino_event_id_t event) {
                   ETH.localIP().toString().c_str());
     break;
 
+  case ARDUINO_EVENT_ETH_LOST_IP:
+    markNetworkUp(false);
+    Log.println(F("[ETH] Lost IP address"));
+    break;
+
   case ARDUINO_EVENT_ETH_DISCONNECTED:
+    markNetworkUp(false);
     Log.println(F("[ETH] Disconnected"));
     break;
 

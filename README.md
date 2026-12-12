@@ -149,7 +149,8 @@ A 28.8-day soak (4119 samples) showed no loss of sync, and left one puzzle: Caes
 - GPS UART runs at 9600 baud (the M10 default), UBX protocol only
 - If the module doesn't answer, the firmware checks the two UART wires and says why on the Logs page and in the status box (`[GPSDIAG]` lines): no signal, TX and RX swapped, a broken ESP TX wire, or an unreadable signal
 - The module is configured through the u-blox Configuration Interface (VALGET/VALSET) with the v3 SparkFun library; the M10 has none of the legacy UBX-CFG-PRT/TP5 messages
-- The web page's Satellites table shows, for each constellation (GPS, Galileo, BeiDou, GLONASS, QZSS, SBAS), whether it is enabled in the module, how many satellites are used in the fix, how many are heard, and their average signal strength. It comes from a UBX-NAV-SAT report every 10 s; the same mix is in `status.json` (`constellations`, `gnss_used`) and in Home Assistant as "Satellites by constellation"
+- The web page's Satellites table shows, for each constellation (GPS, Galileo, BeiDou, GLONASS, QZSS, SBAS), whether it is enabled in the module, how many satellites are used in the fix, how many are heard, and their average signal strength. It comes from a UBX-NAV-SAT report every 10 s; the same mix is in `status.json` (`constellations`, `gnss_used`). It is left out of MQTT and Home Assistant, where it would change every report
+- After Ethernet comes up, MQTT and the internet time fallback wait 8 s (`NETWORK_SETTLE_S`) before their first attempt, because the network can't carry traffic for the first few seconds after link-up
 - I saw pretty high variability on wireless connections. Since resolved: it is the network, not the firmware. Measuring the same device over Wi-Fi vs wired gives offset sd 0.901 ms vs 0.207 ms and a delay floor of 2.80 ms vs 1.05 ms, while the device-side processing time (T3-T2) reads an identical ~26 µs on both. Use a wired client for anything you intend to trust.
 
 ## License
