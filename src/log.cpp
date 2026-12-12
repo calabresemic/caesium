@@ -41,6 +41,8 @@ static inline void ringPut(const char *p, size_t n) {
 }
 
 // Append text to both rings, stamping each new line with the uptime.
+// Carriage returns are dropped (the serial port still gets them) and blank
+// lines are left unstamped, so every stored line is "[uptime] text" or "".
 static void capture(const char *buf, size_t size) {
   char stamp[20];
   uint32_t ms = (uint32_t)(esp_timer_get_time() / 1000);
@@ -49,13 +51,19 @@ static void capture(const char *buf, size_t size) {
   portENTER_CRITICAL(&logMux);
   size_t start = 0;
   for (size_t i = 0; i < size; i++) {
-    if (atLineStart && buf[i] != '\r') {
+    char c = buf[i];
+    if (c == '\r') { // flush what came before, skip the CR
+      if (i > start) ringPut(buf + start, i - start);
+      start = i + 1;
+      continue;
+    }
+    if (atLineStart && c != '\n') {
       if (i > start) ringPut(buf + start, i - start);
       ringPut(stamp, stampLen);
       start = i;
       atLineStart = false;
     }
-    if (buf[i] == '\n') atLineStart = true;
+    if (c == '\n') atLineStart = true;
   }
   if (size > start) ringPut(buf + start, size - start);
   portEXIT_CRITICAL(&logMux);

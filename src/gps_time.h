@@ -2,7 +2,7 @@
 #define GPS_TIME_H
 
 #include <Arduino.h>
-#include <SparkFun_u-blox_GNSS_Arduino_Library.h>
+#include <SparkFun_u-blox_GNSS_v3.h>
 
 // PPS Pin - GPIO16 on ESP32-PoE-ISO
 #define PPS_PIN 16

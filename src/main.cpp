@@ -2,7 +2,8 @@
  * Caesium - GPS-disciplined NTP Time Server
  *
  * This firmware implements a precise time source using:
- * - SparkFun NEO-M9N GPS module for time reference (via UART)
+ * - u-blox M9/M10 GPS module for time reference (via UART), e.g. SparkFun
+ *   NEO-M9N or MAX-M10S. Uses SparkFun u-blox GNSS v3 (Configuration Interface).
  * - PPS (Pulse Per Second) interrupt for microsecond accuracy
  * - ESP32-PoE-ISO (Olimex) as the microcontroller
  *
@@ -16,7 +17,7 @@
 #include <ETH.h>
 
 #include "log.h"
-#include "SparkFun_u-blox_GNSS_Arduino_Library.h"
+#include <SparkFun_u-blox_GNSS_v3.h>
 #include "config.h"
 #include "fallback_ntp.h"
 #include "gps_time.h"
@@ -76,7 +77,7 @@ static void emitTimebasePulse() {
 #endif // TIMEBASE_PULSE
 
 // GPS module instance
-SFE_UBLOX_GNSS myGNSS;
+SFE_UBLOX_GNSS_SERIAL myGNSS; // v3 library: Configuration Interface (M9/M10/F9)
 
 // UART pins for GNSS module (ESP32-PoE-ISO Serial1)
 // TX1=GPIO4 (ESP32 TX -> GNSS RX), RX1=GPIO36 (GNSS TX -> ESP32 RX)
@@ -135,37 +136,26 @@ void onEthEvent(arduino_event_id_t event) {
 
 // Configure the GPS TimePulse (PPS) output
 void configureTimePulse() {
-  UBX_CFG_TP5_data_t tpData;
-
-  if (!myGNSS.getTimePulseParameters(&tpData)) {
-    Log.println(F("[GPS] ERROR: Failed to get TimePulse parameters"));
-    return;
-  }
-
+  // Configuration Interface (VALSET) keys: works on u-blox M9, M10 and F9.
+  // The M10 no longer supports the old UBX-CFG-TP5 message.
   Log.println(F("[GPS] Configuring TimePulse (PPS)..."));
-
-  tpData.tpIdx = 0; // TIMEPULSE (not TIMEPULSE2)
-
-  // Before GNSS lock: no pulse
-  tpData.freqPeriod = 0;
-  tpData.pulseLenRatio = 0;
-
-  // After GNSS lock: 1Hz with 100ms pulse
-  tpData.freqPeriodLock = 1000000;   // 1 second period (1Hz)
-  tpData.pulseLenRatioLock = 100000; // 100ms pulse length
-
-  // Configure flags
-  tpData.flags.bits.active = 1;         // Enable time pulse
-  tpData.flags.bits.lockGnssFreq = 1;   // Sync to GNSS when available
-  tpData.flags.bits.lockedOtherSet = 1; // Use freqPeriodLock when locked
-  tpData.flags.bits.isFreq = 0;         // freqPeriod is period (not frequency)
-  tpData.flags.bits.isLength = 1;    // pulseLenRatio is length (not duty cycle)
-  tpData.flags.bits.alignToTow = 1;  // Align pulse to top of second
-  tpData.flags.bits.polarity = 1;    // Rising edge at top of second
-  tpData.flags.bits.gridUtcGnss = 0; // Align to UTC
-  tpData.flags.bits.syncMode = 0;    // Sync mode
-
-  if (myGNSS.setTimePulseParameters(&tpData)) {
+  bool ok = myGNSS.newCfgValset(VAL_LAYER_RAM_BBR);
+  ok &= myGNSS.addCfgValset(UBLOX_CFG_TP_TP1_ENA, 1);           // enable TIMEPULSE
+  ok &= myGNSS.addCfgValset(UBLOX_CFG_TP_PULSE_DEF, 0);         // values are periods
+  ok &= myGNSS.addCfgValset(UBLOX_CFG_TP_PULSE_LENGTH_DEF, 1);  // lengths, not ratios
+  // Before GNSS lock: 0 us pulse length = no pulse at all
+  ok &= myGNSS.addCfgValset(UBLOX_CFG_TP_PERIOD_TP1, 1000000);
+  ok &= myGNSS.addCfgValset(UBLOX_CFG_TP_LEN_TP1, 0);
+  // After GNSS lock: 1 Hz, 100 ms pulse
+  ok &= myGNSS.addCfgValset(UBLOX_CFG_TP_PERIOD_LOCK_TP1, 1000000);
+  ok &= myGNSS.addCfgValset(UBLOX_CFG_TP_LEN_LOCK_TP1, 100000);
+  ok &= myGNSS.addCfgValset(UBLOX_CFG_TP_SYNC_GNSS_TP1, 1);     // sync to GNSS when available
+  ok &= myGNSS.addCfgValset(UBLOX_CFG_TP_USE_LOCKED_TP1, 1);    // use the locked set when locked
+  ok &= myGNSS.addCfgValset(UBLOX_CFG_TP_ALIGN_TO_TOW_TP1, 1);  // align to top of second
+  ok &= myGNSS.addCfgValset(UBLOX_CFG_TP_POL_TP1, 1);           // rising edge at top of second
+  ok &= myGNSS.addCfgValset(UBLOX_CFG_TP_TIMEGRID_TP1, 0);      // UTC time grid
+  ok &= myGNSS.sendCfgValset();
+  if (ok) {
     Log.println(
         F("[GPS] PPS configured: 1Hz after lock, rising edge aligned to ToS"));
   } else {
