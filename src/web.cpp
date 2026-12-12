@@ -66,17 +66,23 @@ static void scheduleReboot(uint32_t ms) {
 static const char PAGE_HEAD[] PROGMEM = R"HTML(<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Caesium time server</title>
+<title>Caesium Time Server</title>
 <style>
 :root{--bg:#f6f7f9;--card:#fff;--fg:#1d2330;--mute:#667085;--line:#e4e7ec;--acc:#2f6fdb;--ok:#13804b;--warn:#b54708;--bad:#b42318}
 @media (prefers-color-scheme:dark){:root{--bg:#111418;--card:#1a1f26;--fg:#e6e9ef;--mute:#98a2b3;--line:#2b323c;--acc:#6ea0ff;--ok:#47cd89;--warn:#fdb022;--bad:#f97066}}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
-main{max-width:760px;margin:0 auto;padding:20px 16px 48px}
+main{max-width:1600px;margin:0 auto;padding:20px 16px 48px}
+.cols{display:flex;flex-wrap:wrap;gap:14px;margin:0 0 14px}
+.cols>*{flex:1 1 360px;min-width:0;margin:0}.cols>.wide{flex-grow:2}
+.stack{display:flex;flex-direction:column;gap:14px}.stack>section{margin:0}.stack>section:last-child{flex-grow:1}
 h1{font-size:22px;margin:0 0 4px}h2{font-size:15px;margin:0 0 12px;text-transform:uppercase;letter-spacing:.04em;color:var(--mute)}
 .sub{color:var(--mute);margin:0 0 18px}
 section{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px;margin:0 0 14px}
-.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}
-.k{font-size:12px;color:var(--mute)}.v{font-size:17px;font-weight:600;font-variant-numeric:tabular-nums}
+#status{display:flex;flex-direction:column;container-type:inline-size}
+.grid{flex:1;display:grid;grid-template-columns:repeat(3,1fr);grid-auto-rows:1fr;gap:10px}
+.grid>div{background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:10px 14px;display:flex;flex-direction:column;justify-content:center;min-width:0}
+@container (max-width:520px){.grid{grid-template-columns:repeat(2,1fr)}}
+.k{font-size:12px;color:var(--mute)}.v{font-size:19px;font-weight:600;font-variant-numeric:tabular-nums}
 .ok{color:var(--ok)}.warn{color:var(--warn)}.bad{color:var(--bad)}
 label{display:block;font-size:13px;color:var(--mute);margin:10px 0 4px}
 input[type=text],input[type=password],input[type=number]{width:100%;padding:8px 10px;border:1px solid var(--line);border-radius:7px;background:var(--bg);color:var(--fg);font:inherit}
@@ -230,7 +236,7 @@ static void hiddenToken(String &o) {
 
 static void handleSetupPage(const char *error) {
   String o;
-  o += F("<h1>Caesium time server</h1><p class=\"sub\">First-time setup</p>");
+  o += F("<h1>Caesium Time Server</h1><p class=\"sub\">First-time setup</p>");
   if (error) {
     o += F("<div class=\"msg err\">");
     o += error;
@@ -253,7 +259,7 @@ static void renderMain(const char *message, bool isError,
                        const Settings &shown) {
   String o;
   o.reserve(9000);
-  o += F("<h1>Caesium time server</h1><p class=\"sub\">");
+  o += F("<h1>Caesium Time Server</h1><p class=\"sub\">");
   o += esc(shown.hostname);
   o += F(" &middot; ");
   o += ETH.localIP().toString();
@@ -271,7 +277,7 @@ static void renderMain(const char *message, bool isError,
   }
 
   // Status (filled and refreshed by the script at the bottom)
-  o += F("<section><h2>Status</h2><div class=\"grid\">"
+  o += F("<div class=\"cols\"><section class=\"wide\" id=\"status\"><h2>Status</h2><div class=\"grid\">"
          "<div><div class=\"k\">Serving</div><div class=\"v\" id=\"s_src\">&hellip;</div></div>"
          "<div><div class=\"k\">Stratum</div><div class=\"v\" id=\"s_str\">&hellip;</div></div>"
          "<div><div class=\"k\">GPS</div><div class=\"v\" id=\"s_gps\">&hellip;</div></div>"
@@ -284,10 +290,13 @@ static void renderMain(const char *message, bool isError,
   o += F("<section id=\"satsec\" style=\"display:none\"><h2>Satellites</h2>"
          "<table><thead><tr><th>Constellation</th><th>Used</th><th>Heard</th>"
          "<th>Signal</th></tr></thead><tbody id=\"sats\"></tbody></table>"
-         "<p class=\"hint\" id=\"satnote\"></p></section>");
+         "<p class=\"hint\" id=\"satnote\"></p></section></div>");
 
-  o += F("<form method=\"post\" action=\"/save\" autocomplete=\"off\">");
+  o += F("<form method=\"post\" action=\"/save\" id=\"cfg\" autocomplete=\"off\">");
   hiddenToken(o);
+
+  // Settings in columns: network/GPS, MQTT, internet NTP
+  o += F("<div class=\"cols\"><div class=\"stack\">");
 
   // Network
   o += F("<section><h2>Network</h2>");
@@ -316,32 +325,7 @@ static void renderMain(const char *message, bool isError,
   check(o, "GPS module attached", "gps", shown.gpsEnabled);
   o += F("<p class=\"hint\">Off: the board doesn't look for a GPS module and "
          "serves internet time only.</p></section>");
-
-  // Upstream NTP
-  o += F("<section><h2>Internet NTP fallback</h2>");
-  check(o, "Use internet NTP when GPS isn't available", "fb",
-        shown.fallbackEnabled);
-  for (int i = 0; i < SETTINGS_MAX_SERVERS; i++) {
-    char lbl[24], nm[16];
-    snprintf(lbl, sizeof(lbl), "Server %d", i + 1);
-    snprintf(nm, sizeof(nm), "ntp%d", i);
-    field(o, lbl, nm, shown.ntpServers[i], "text",
-          i == SETTINGS_MAX_SERVERS - 1
-              ? "Hostnames or IPv4, tried in turn. Blank slots are skipped. "
-                "Avoid leap-smearing servers such as time.google.com."
-              : nullptr,
-          "maxlength=\"63\"");
-  }
-  o += F("<div class=\"row\"><div>");
-  numField(o, "Poll interval when serving (s)", "pa", shown.pollActiveS, 16,
-           3600);
-  o += F("</div><div>");
-  numField(o, "Poll interval on standby (s)", "pi", shown.pollIdleS, 64, 36000,
-           "While GPS is serving.");
-  o += F("</div></div>");
-  numField(o, "Stop serving internet time after (s) without a new sample",
-           "ma", shown.maxAgeS, 60, 86400);
-  o += F("</section>");
+  o += F("</div>");
 
   // MQTT
   o += F("<section><h2>MQTT</h2>");
@@ -374,16 +358,32 @@ static void renderMain(const char *message, bool isError,
         "maxlength=\"31\"");
   o += F("</section>");
 
-  // Admin
-  o += F("<section><h2>Admin password</h2>");
-  field(o, "New password (leave blank to keep the current one)", "np", "",
-        "password", nullptr,
-        "minlength=\"8\" maxlength=\"63\" autocomplete=\"new-password\"");
+  // Upstream NTP
+  o += F("<section><h2>Internet NTP fallback</h2>");
+  check(o, "Use internet NTP when GPS isn't available", "fb",
+        shown.fallbackEnabled);
+  for (int i = 0; i < SETTINGS_MAX_SERVERS; i++) {
+    char lbl[24], nm[16];
+    snprintf(lbl, sizeof(lbl), "Server %d", i + 1);
+    snprintf(nm, sizeof(nm), "ntp%d", i);
+    field(o, lbl, nm, shown.ntpServers[i], "text",
+          i == SETTINGS_MAX_SERVERS - 1
+              ? "Hostnames or IPv4, tried in turn. Blank slots are skipped. "
+                "Avoid leap-smearing servers such as time.google.com."
+              : nullptr,
+          "maxlength=\"63\"");
+  }
+  o += F("<div class=\"row\"><div>");
+  numField(o, "Poll interval when serving (s)", "pa", shown.pollActiveS, 16,
+           3600);
+  o += F("</div><div>");
+  numField(o, "Poll interval on standby (s)", "pi", shown.pollIdleS, 64, 36000,
+           "While GPS is serving.");
+  o += F("</div></div>");
+  numField(o, "Stop serving internet time after (s) without a new sample",
+           "ma", shown.maxAgeS, 60, 86400);
   o += F("</section>");
-
-  o += F("<section class=\"actions\"><button type=\"submit\">Save and "
-         "reboot</button><span class=\"hint\">NTP service pauses for a few "
-         "seconds while the board restarts.</span></section></form>");
+  o += F("</div></form>");
 
   // NTP clients (table filled by script)
   o += F("<section id=\"clients\"><h2>NTP clients</h2><div class=\"tbl\">"
@@ -398,7 +398,7 @@ static void renderMain(const char *message, bool isError,
          "</section>");
 
   // Firmware
-  o += F("<section id=\"firmware\"><h2>Firmware</h2><p>Built ");
+  o += F("<div class=\"cols\"><section id=\"firmware\" class=\"wide\"><h2>Firmware</h2><p>Built ");
   o += firmwareBuildTime();
   o += F(" &middot; running from ");
   o += firmwareSlot();
@@ -421,18 +421,28 @@ static void renderMain(const char *message, bool isError,
          "<button type=\"submit\" id=\"fwbtn\">Install firmware</button>"
          "</div></form></section>");
 
-  // Maintenance
-  o += F("<section><h2>Maintenance</h2><div class=\"actions\">"
-         "<form method=\"post\" action=\"/reboot\">");
-  hiddenToken(o);
-  o += F("<button class=\"sec\" type=\"submit\">Reboot</button></form>"
-         "<form method=\"post\" action=\"/reset\" onsubmit=\"return "
+  // Maintenance. Outside the settings form, but the password field and
+  // buttons belong to it through form="cfg": Save submits the settings,
+  // Reboot and Factory reset post the same form elsewhere (their handlers
+  // only look at the token). Save is the form's first button, so Enter in a
+  // settings field saves.
+  o += F("<section><h2>Maintenance</h2>");
+  field(o, "New admin password (leave blank to keep the current one)", "np",
+        "", "password", nullptr,
+        "form=\"cfg\" minlength=\"8\" maxlength=\"63\" "
+        "autocomplete=\"new-password\"");
+  o += F("<div class=\"actions\" style=\"margin-top:14px\">"
+         "<button type=\"submit\" form=\"cfg\">Save and reboot</button>"
+         "<button class=\"sec\" type=\"submit\" form=\"cfg\" "
+         "formaction=\"/reboot\" formnovalidate>Reboot</button>"
+         "<button class=\"danger\" type=\"submit\" form=\"cfg\" "
+         "formaction=\"/reset\" formnovalidate onclick=\"return "
          "confirm('Erase all settings, including the admin password, and "
-         "reboot with defaults?')\">");
-  hiddenToken(o);
-  o += F("<button class=\"danger\" type=\"submit\">Factory reset</button>"
-         "</form></div><p class=\"hint\">Locked out? Connect USB at 115200 "
-         "baud and type <code>factory-reset</code>.</p></section>");
+         "reboot with defaults?')\">Factory reset</button></div>"
+         "<p class=\"hint\">Save applies all the settings above and "
+         "restarts; NTP service pauses for a few seconds. Locked out? Connect "
+         "USB at 115200 baud and type <code>factory-reset</code>.</p>"
+         "</section></div>");
 
   o += F(R"JS(<script>
 function ipToggle(){document.getElementById('ipbox').style.display=document.getElementById('dhcp').checked?'none':'block'}
