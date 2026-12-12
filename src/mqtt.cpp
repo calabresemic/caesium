@@ -1,3 +1,4 @@
+#include "log.h"
 #include "mqtt.h"
 
 #include <ETH.h>
@@ -26,10 +27,10 @@ static void onMessage(char *topic, uint8_t *payload, unsigned int length) {
     return;
   }
   if (length == 6 && memcmp(payload, "reboot", 6) == 0) {
-    Serial.println(F("[MQTT] Reboot requested over MQTT"));
+    Log.println(F("[MQTT] Reboot requested over MQTT"));
     rebootRequested = true; // acted on in the task loop, not in the callback
   } else if (length > 0) {
-    Serial.println(F("[MQTT] Ignoring unknown command"));
+    Log.println(F("[MQTT] Ignoring unknown command"));
   }
 }
 
@@ -147,7 +148,7 @@ static void publishDiscovery() {
     p += dev;
     p += '}';
     if (!mqtt.publish(topic.c_str(), p.c_str(), true)) {
-      Serial.printf("[MQTT] Discovery publish failed for %s (%u bytes)\n",
+      Log.printf("[MQTT] Discovery publish failed for %s (%u bytes)\n",
                     e.key, (unsigned)p.length());
     }
     mqtt.loop();
@@ -166,7 +167,7 @@ static void publishDiscovery() {
   } else {
     removeRestartButton();
   }
-  Serial.println(F("[MQTT] Home Assistant discovery published"));
+  Log.println(F("[MQTT] Home Assistant discovery published"));
 }
 
 static void publishState() {
@@ -196,7 +197,7 @@ static void mqttTask(void *) {
 
   uint32_t backoffS = 5;
   int64_t nextAttempt = 0, lastPublish = 0;
-  Serial.printf("[MQTT] Publishing to %s:%u under %s/\n", cfg.mqttHost,
+  Log.printf("[MQTT] Publishing to %s:%u under %s/\n", cfg.mqttHost,
                 cfg.mqttPort, cfg.mqttTopic);
 
   for (;;) {
@@ -213,7 +214,7 @@ static void mqttTask(void *) {
         const char *pass = cfg.mqttPass[0] ? cfg.mqttPass : nullptr;
         if (mqtt.connect(clientId.c_str(), user, pass, availTopic.c_str(), 0,
                          true, "offline")) {
-          Serial.printf("[MQTT] Connected to %s:%u\n", cfg.mqttHost,
+          Log.printf("[MQTT] Connected to %s:%u\n", cfg.mqttHost,
                         cfg.mqttPort);
           isConnected = true;
           backoffS = 5;
@@ -231,7 +232,7 @@ static void mqttTask(void *) {
           lastPublish = esp_timer_get_time();
         } else {
           // PubSubClient state(): -2 network, 4 bad credentials, 5 not authorized
-          Serial.printf("[MQTT] Connect to %s:%u failed (state %d), retry in "
+          Log.printf("[MQTT] Connect to %s:%u failed (state %d), retry in "
                         "%lu s\n",
                         cfg.mqttHost, cfg.mqttPort, mqtt.state(),
                         (unsigned long)backoffS);

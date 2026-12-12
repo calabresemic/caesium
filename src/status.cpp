@@ -3,6 +3,7 @@
 #include <ETH.h>
 
 #include "fallback_ntp.h"
+#include "log.h"
 #include "gps_time.h"
 #include "config.h"
 #include "ntp.h"
@@ -78,6 +79,7 @@ void getDeviceStatus(DeviceStatus &st) {
   st.ntpResponses = getNtpResponseCount();
   st.ntpClients = countActiveNtpClients(NTP_ACTIVE_CLIENT_WINDOW_S);
   st.freeHeap = ESP.getFreeHeap();
+  st.resetReason = logResetReason();
 }
 
 static void jsonStr(String &out, const char *key, const char *val) {
@@ -145,6 +147,7 @@ String deviceStatusJson(const DeviceStatus &st) {
   jsonBool(o, "mqtt_connected", st.mqttConnected);
   jsonStr(o, "ip", st.ip);
   jsonStr(o, "mac", st.mac);
+  jsonStr(o, "reset_reason", st.resetReason);
   jsonNum(o, "uptime_s", st.uptimeS);
   jsonNum(o, "ntp_responses", st.ntpResponses);
   jsonNum(o, "ntp_clients", st.ntpClients);

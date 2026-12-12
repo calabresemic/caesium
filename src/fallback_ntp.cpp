@@ -17,6 +17,7 @@
  * so ntp.cpp serves it with the same interpolation code.
  */
 
+#include "log.h"
 #include "fallback_ntp.h"
 
 #include <ETH.h>
@@ -140,7 +141,7 @@ static bool querySample(const sockaddr_in &server, const char *name,
   }
   if (rep.stratum == 0) {
     // Kiss-o'-Death (RFC 5905 §7.4): refid holds a 4-char code (RATE, DENY...)
-    Serial.printf("[FALLBACK] %s sent kiss code %.4s, skipping it\n", name,
+    Log.printf("[FALLBACK] %s sent kiss code %.4s, skipping it\n", name,
                   (const char *)rep.refId);
     kissed = true; // RATE/DENY/RSTR all mean "stop asking me"
     return false;
@@ -157,7 +158,7 @@ static bool querySample(const sockaddr_in &server, const char *name,
   IPAddress me = ETH.localIP();
   if (rep.stratum > 1 && rep.refId[0] == me[0] && rep.refId[1] == me[1] &&
       rep.refId[2] == me[2] && rep.refId[3] == me[3]) {
-    Serial.printf("[FALLBACK] %s syncs from us (timing loop), skipping it\n",
+    Log.printf("[FALLBACK] %s syncs from us (timing loop), skipping it\n",
                   name);
     return false;
   }
@@ -243,7 +244,7 @@ __attribute__((unused)) static void fallbackTask(void *) {
     }
   }
   if (nServers == 0) {
-    Serial.println(F("[FALLBACK] No upstream servers configured, fallback off"));
+    Log.println(F("[FALLBACK] No upstream servers configured, fallback off"));
     fbTask = NULL;
     vTaskDelete(NULL);
     return;
@@ -258,7 +259,7 @@ __attribute__((unused)) static void fallbackTask(void *) {
   size_t delayCount = 0, delayPos = 0;
   int consecutiveRejects = 0;
 
-  Serial.printf("[FALLBACK] Internet NTP fallback running (%u servers)\n",
+  Log.printf("[FALLBACK] Internet NTP fallback running (%u servers)\n",
                 (unsigned)nServers);
 
   for (;;) {
@@ -288,7 +289,7 @@ __attribute__((unused)) static void fallbackTask(void *) {
     const char *name = servers[serverIdx];
     sockaddr_in addr;
     if (!resolve(name, addr)) {
-      Serial.printf("[FALLBACK] DNS lookup failed for %s\n", name);
+      Log.printf("[FALLBACK] DNS lookup failed for %s\n", name);
       serverIdx = (serverIdx + 1) % nServers;
       continue;
     }
@@ -315,7 +316,7 @@ __attribute__((unused)) static void fallbackTask(void *) {
     }
 
     if (!haveBest) {
-      Serial.printf("[FALLBACK] No valid reply from %s\n", name);
+      Log.printf("[FALLBACK] No valid reply from %s\n", name);
       serverIdx = (serverIdx + 1) % nServers;
       continue;
     }
@@ -330,7 +331,7 @@ __attribute__((unused)) static void fallbackTask(void *) {
                  best.delayUs > minDelay * FALLBACK_DELAY_SPIKE_FACTOR + 1000;
     if (spike && fallbackUsable && consecutiveRejects < MAX_CONSECUTIVE_REJECTS) {
       consecutiveRejects++;
-      Serial.printf("[FALLBACK] %s: delay %lu us is a spike (best %lu us), "
+      Log.printf("[FALLBACK] %s: delay %lu us is a spike (best %lu us), "
                     "ignoring sample\n",
                     name, (unsigned long)best.delayUs, (unsigned long)minDelay);
       continue;
@@ -345,13 +346,13 @@ __attribute__((unused)) static void fallbackTask(void *) {
     everSynced = true;
     lastSuccessUs = best.h4;
 
-    Serial.printf("[FALLBACK] Synced from %s (%u.%u.%u.%u) stratum %u, "
+    Log.printf("[FALLBACK] Synced from %s (%u.%u.%u.%u) stratum %u, "
                   "delay %lu us%s\n",
                   name, best.serverIp[0], best.serverIp[1], best.serverIp[2],
                   best.serverIp[3], best.stratum, (unsigned long)best.delayUs,
                   gpsGood ? " [standby, GPS is primary]" : " [SERVING]");
     if (gpsGood && haveGpsCompare) {
-      Serial.printf("[FALLBACK] Internet vs GPS: %+ld us\n",
+      Log.printf("[FALLBACK] Internet vs GPS: %+ld us\n",
                     (long)gpsCompareOffsetUs);
     }
   }

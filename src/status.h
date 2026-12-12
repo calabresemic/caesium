@@ -33,6 +33,7 @@ struct DeviceStatus {
   uint32_t ntpResponses;
   uint32_t ntpClients;    // distinct clients in the last hour
   uint32_t freeHeap;
+  const char *resetReason; // why the board last restarted
 };
 
 void getDeviceStatus(DeviceStatus &st);

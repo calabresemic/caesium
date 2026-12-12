@@ -1,3 +1,4 @@
+#include "log.h"
 #include "settings.h"
 
 #include <Preferences.h>
@@ -95,7 +96,7 @@ void loadSettings() {
   defaultSettings(current);
   Preferences p;
   if (!p.begin(SETTINGS_NAMESPACE, true)) {
-    Serial.println(F("[SETTINGS] No saved settings, using defaults"));
+    Log.println(F("[SETTINGS] No saved settings, using defaults"));
     return;
   }
   StoredSettings st;
@@ -107,14 +108,14 @@ void loadSettings() {
   if (ok && st.version == SETTINGS_VERSION && st.size == sizeof(Settings) &&
       n == sizeof(st)) {
     current = st.s;
-    Serial.println(F("[SETTINGS] Loaded saved settings"));
+    Log.println(F("[SETTINGS] Loaded saved settings"));
   } else if (ok && st.version == 1 && st.size >= SETTINGS_V1_PREFIX &&
              st.size <= sizeof(Settings) && n == header + st.size) {
     // Older layout: take the fields it had, keep defaults for the rest.
     memcpy(&current, &st.s, SETTINGS_V1_PREFIX);
-    Serial.println(F("[SETTINGS] Loaded saved settings (upgraded from v1)"));
+    Log.println(F("[SETTINGS] Loaded saved settings (upgraded from v1)"));
   } else {
-    Serial.println(F("[SETTINGS] No valid saved settings, using defaults"));
+    Log.println(F("[SETTINGS] No valid saved settings, using defaults"));
     return;
   }
   // Never trust stored strings to be terminated.

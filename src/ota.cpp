@@ -1,3 +1,4 @@
+#include "log.h"
 #include "ota.h"
 
 #include <ETH.h>
@@ -70,7 +71,7 @@ static void otaHealthTask(void *) {
     return;
   }
   pendingVerify = true;
-  Serial.printf("[OTA] New firmware on probation: confirming after %d s with "
+  Log.printf("[OTA] New firmware on probation: confirming after %d s with "
                 "the network up\n",
                 OTA_CONFIRM_AFTER_S);
   for (;;) {
@@ -79,12 +80,12 @@ static void otaHealthTask(void *) {
     if (up >= OTA_CONFIRM_AFTER_S && ETH.hasIP()) {
       esp_ota_mark_app_valid_cancel_rollback();
       pendingVerify = false;
-      Serial.println(F("[OTA] Firmware confirmed"));
+      Log.println(F("[OTA] Firmware confirmed"));
       vTaskDelete(NULL);
       return;
     }
     if (up >= OTA_NETWORK_DEADLINE_S) {
-      Serial.println(F("[OTA] No network since the update; rolling back to "
+      Log.println(F("[OTA] No network since the update; rolling back to "
                        "the previous firmware"));
       delay(200);
       esp_ota_mark_app_invalid_rollback_and_reboot();

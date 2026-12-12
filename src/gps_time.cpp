@@ -15,6 +15,7 @@
  *    using the calibrated crystal frequency for sub-second interpolation.
  */
 
+#include "log.h"
 #include "gps_time.h"
 
 // Validated time state (read by NTP, written by PVT callback)
@@ -234,7 +235,7 @@ void initGpsTime(uint8_t ppsPin) {
   pinMode(ppsPin, INPUT);
   attachInterrupt(digitalPinToInterrupt(ppsPin), ppsISR, RISING);
 
-  Serial.printf("[GPS_TIME] PPS interrupt attached to pin %d\n", ppsPin);
+  Log.printf("[GPS_TIME] PPS interrupt attached to pin %d\n", ppsPin);
 }
 
 /**

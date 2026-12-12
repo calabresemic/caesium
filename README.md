@@ -76,6 +76,8 @@ The web server and MQTT client run as low-priority tasks on core 0, so they can'
 
 **Flashing over USB:** to update without losing settings, write only the app at 0x10000: `esptool.py --chip esp32 write_flash 0x10000 firmware.bin`. A merged full image written at 0x0 also overwrites the settings partition (0x9000) with blank padding, so use it only for a blank board or a deliberate wipe.
 
+**Logs:** the **Logs** link at the top of the page shows the same output as the USB serial port, live, with times converted to your computer's clock. It has a filter box, pause, and a download link. The board keeps the most recent ~8 KB. The tail of the *previous* boot (~3 KB) is kept in RTC memory, which survives software restarts, crashes and watchdog resets (not power loss). Together with the restart reason, this shows what happened just before an unexpected restart. If the last restart was unexpected (crash, watchdog, brownout), the main page says so. The restart reason is also in `status.json` and the MQTT state (`reset_reason`).
+
 **Locked out?** Connect USB at 115200 baud and type `factory-reset` (also: `status`, `reboot`).
 
 ## MQTT

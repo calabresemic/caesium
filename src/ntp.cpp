@@ -21,6 +21,7 @@
 #include <lwip/udp.h>
 #include <ntp.h>
 
+#include "log.h"
 #include "config.h"
 #include "fallback_ntp.h"
 #include "ntp_clients.h"
@@ -232,7 +233,7 @@ void initNtpServer() {
   ntpPcb = udp_new();
   if (ntpPcb == NULL) {
     UNLOCK_TCPIP_CORE();
-    Serial.println(F("[NTP] ERROR: udp_new() failed"));
+    Log.println(F("[NTP] ERROR: udp_new() failed"));
     return;
   }
 
@@ -241,12 +242,12 @@ void initNtpServer() {
     udp_remove(ntpPcb);
     ntpPcb = NULL;
     UNLOCK_TCPIP_CORE();
-    Serial.printf("[NTP] ERROR: udp_bind failed: %d\n", err);
+    Log.printf("[NTP] ERROR: udp_bind failed: %d\n", err);
     return;
   }
 
   udp_recv(ntpPcb, ntpRecvCallback, NULL);
   UNLOCK_TCPIP_CORE();
 
-  Serial.printf("[NTP] Server listening on port %d (raw UDP API)\n", NTP_PORT);
+  Log.printf("[NTP] Server listening on port %d (raw UDP API)\n", NTP_PORT);
 }

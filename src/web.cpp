@@ -10,6 +10,8 @@
  *   GET  /clients.json NTP clients seen since boot
  *   POST /clients/clear empty the client list
  *   POST /update       firmware upload (multipart; token in the query string)
+ *   GET  /logs         log viewer (this boot + the previous boot's tail)
+ *   GET  /log.txt      log text from byte offset ?from= (X-Log-Next header)
  *
  * Authentication is HTTP Basic, user "admin", password checked against a
  * salted SHA-256 in NVS. Every POST also carries a per-boot random token,
@@ -17,6 +19,7 @@
  * Basic auth is not encrypted: keep the page on a trusted/management VLAN.
  */
 
+#include "log.h"
 #include "web.h"
 
 #include <ETH.h>
@@ -88,7 +91,12 @@ button.sec{background:transparent;color:var(--fg);border-color:var(--line)}butto
 table{width:100%;border-collapse:collapse;font-size:14px;font-variant-numeric:tabular-nums}
 th{text-align:left;font-weight:500;color:var(--mute);font-size:12px;padding:6px 8px;border-bottom:1px solid var(--line)}
 td{padding:6px 8px;border-bottom:1px solid var(--line)}.tbl{overflow-x:auto}
-progress{width:100%;height:10px;margin:10px 0 4px}input[type=file]{font:inherit;margin:4px 0}
+progress{width:100%;height:10px;margin:10px 0 4px}
+a{color:var(--acc)}
+pre.log{margin:0;max-height:70vh;overflow:auto;background:var(--bg);border:1px solid var(--line);border-radius:7px;padding:10px;font:12px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-space:pre-wrap;word-break:break-word}
+.toolbar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:0 0 10px}
+.toolbar input[type=text]{flex:1;min-width:140px}
+details summary{cursor:pointer;color:var(--mute)}input[type=file]{font:inherit;margin:4px 0}
 </style></head><body><main>
 )HTML";
 
@@ -248,7 +256,13 @@ static void renderMain(const char *message, bool isError,
   o += esc(shown.hostname);
   o += F(" &middot; ");
   o += ETH.localIP().toString();
-  o += F("</p>");
+  o += F(" &middot; <a href=\"/logs\">Logs</a></p>");
+  if (logResetUnexpected()) {
+    o += F("<div class=\"msg err\">The last restart was unexpected (");
+    o += logResetReason();
+    o += F("). The <a href=\"/logs#previous\">previous boot's log</a> shows "
+           "what happened just before.</div>");
+  }
   if (message) {
     o += isError ? F("<div class=\"msg err\">") : F("<div class=\"msg okm\">");
     o += message;
@@ -381,7 +395,9 @@ static void renderMain(const char *message, bool isError,
   o += firmwareBuildTime();
   o += F(" &middot; running from ");
   o += firmwareSlot();
-  o += F("</p>");
+  o += F("<br>Last restart: ");
+  o += logResetReason();
+  o += F(" &middot; <a href=\"/logs\">View logs</a></p>");
   if (otaPendingVerify()) {
     o += F("<p class=\"warn\">Just updated: this firmware confirms itself "
            "after a minute of running normally. If it crashes first, the "
@@ -491,7 +507,7 @@ static void handleSetup() {
     return;
   }
   applyAdminPassword(s);
-  Serial.println(F("[WEB] Admin password set"));
+  Log.println(F("[WEB] Admin password set"));
   server.sendHeader(F("Location"), F("/"));
   server.send(303);
 }
@@ -645,7 +661,7 @@ static void handleSave() {
     renderMain("Couldn't save to flash. Nothing was changed.", true, s);
     return;
   }
-  Serial.println(F("[WEB] Settings saved, rebooting"));
+  Log.println(F("[WEB] Settings saved, rebooting"));
 
   String addr = s.dhcp ? String() : String(s.ip);
   bool moved = !s.dhcp && addr != ETH.localIP().toString();
@@ -680,7 +696,7 @@ static void handleReboot() {
 static void handleReset() {
   if (!requireAuth() || !checkToken()) return;
   factoryResetSettings();
-  Serial.println(F("[WEB] Factory reset requested, rebooting"));
+  Log.println(F("[WEB] Factory reset requested, rebooting"));
   sendPage(200, F("<h1>Factory reset</h1><section><p>Settings erased. The "
                   "board is rebooting with defaults (DHCP, no admin password). "
                   "Find its new address in your DHCP leases or the USB serial "
@@ -751,7 +767,7 @@ static void handleUpdateUpload() {
     otaAllowed = adminPasswordSet(settings()) && authorized() &&
                  server.arg(F("token")) == csrfToken;
     if (!otaAllowed) return; // body is read and discarded
-    Serial.printf("[OTA] Receiving %s\n", up.filename.c_str());
+    Log.printf("[OTA] Receiving %s\n", up.filename.c_str());
     if (!Update.begin(UPDATE_SIZE_UNKNOWN, U_FLASH)) {
       otaFail(Update.errorString());
     }
@@ -794,13 +810,111 @@ static void handleUpdateDone() {
     return;
   }
   if (otaError.length()) {
-    Serial.printf("[OTA] Rejected: %s\n", otaError.c_str());
+    Log.printf("[OTA] Rejected: %s\n", otaError.c_str());
     server.send(400, F("text/plain"), otaError);
     return;
   }
-  Serial.printf("[OTA] Installed %u bytes, rebooting\n", (unsigned)otaBytes);
+  Log.printf("[OTA] Installed %u bytes, rebooting\n", (unsigned)otaBytes);
   server.send(200, F("text/plain"), F("OK"));
   scheduleReboot(1000);
+}
+
+// ---------------------------------------------------------------- logs
+
+static void handleLogsPage() {
+  if (!requireAuth()) return;
+  String o;
+  o.reserve(4000 + logPrevious().length() * 6 / 5);
+  o += F("<h1>Logs</h1><p class=\"sub\">");
+  o += esc(settings().hostname);
+  o += F(" &middot; <a href=\"/\">Back to settings</a></p>"
+         "<section><h2>This boot</h2><div class=\"toolbar\">"
+         "<input type=\"text\" id=\"flt\" placeholder=\"Filter, e.g. GPS, "
+         "FALLBACK, MQTT\" oninput=\"render()\">"
+         "<button class=\"sec\" type=\"button\" id=\"pz\" "
+         "onclick=\"togglePause()\">Pause</button>"
+         "<label class=\"chk\" style=\"margin:0\"><input type=\"checkbox\" "
+         "id=\"up\" onchange=\"render()\">Uptime</label>"
+         "<a href=\"/log.txt?from=0&amp;download=1\">Download</a></div>"
+         "<pre class=\"log\" id=\"log\">Loading&hellip;</pre>"
+         "<p class=\"hint\" id=\"lognote\">Times are this computer's clock. "
+         "The board keeps the most recent ~8 KB.</p></section>");
+
+  o += F("<section id=\"previous\"><h2>Previous boot</h2><p>Ended by: <b");
+  if (logResetUnexpected()) o += F(" class=\"bad\"");
+  o += '>';
+  o += logResetReason();
+  o += F("</b></p>");
+  if (logPrevious().length()) {
+    o += F("<details");
+    if (logResetUnexpected()) o += F(" open");
+    o += F("><summary>Last ");
+    o += String((unsigned long)logPrevious().length());
+    o += F(" bytes before the restart (times are uptime of that boot)"
+           "</summary><pre class=\"log\">");
+    o += esc(logPrevious().c_str());
+    o += F("</pre></details>");
+  } else {
+    o += F("<p class=\"hint\">Nothing kept: the board was powered off or "
+           "this is the first boot with this firmware.</p>");
+  }
+  o += F("</section>");
+
+  o += F(R"JS(<script>
+var next=0,paused=false,lines=[],partial='',bootMs=0,MAX=3000;
+var pre=document.getElementById('log');
+function pad(n,w){n=String(n);while(n.length<w)n='0'+n;return n}
+function stampToClock(l){
+  if(document.getElementById('up').checked)return l;
+  return l.replace(/^\[\s*(\d+)\.(\d{3})\] /,function(m,s,ms){
+    var d=new Date(bootMs+(+s)*1000+(+ms));
+    return '['+pad(d.getHours(),2)+':'+pad(d.getMinutes(),2)+':'+pad(d.getSeconds(),2)+'.'+pad(d.getMilliseconds(),3)+'] '});
+}
+function render(){
+  var f=document.getElementById('flt').value.toLowerCase();
+  var atBottom=pre.scrollHeight-pre.scrollTop-pre.clientHeight<30;
+  var shown=lines.filter(function(l){return !f||l.toLowerCase().indexOf(f)>=0}).map(stampToClock);
+  pre.textContent=shown.length?shown.join('\n'):(f?'No lines match.':'(empty)');
+  if(atBottom)pre.scrollTop=pre.scrollHeight;
+}
+function poll(){
+  if(paused){setTimeout(poll,2000);return}
+  fetch('/log.txt?from='+next,{cache:'no-store'}).then(function(r){
+    if(!r.ok)throw 0;
+    var n=+r.headers.get('X-Log-Next'),first=+r.headers.get('X-Log-First'),up=+r.headers.get('X-Uptime-Ms');
+    bootMs=Date.now()-up;
+    if(next&&first>next)lines.push('--- older lines were dropped while the page was paused or away ---');
+    next=n;return r.text();
+  }).then(function(t){
+    if(t){var parts=(partial+t).split('\n');partial=parts.pop();
+      for(var i=0;i<parts.length;i++)lines.push(parts[i].replace(/\r$/,''));
+      if(lines.length>MAX)lines=lines.slice(lines.length-MAX);render();}
+    else if(!lines.length)render();
+    setTimeout(poll,2000);
+  }).catch(function(){document.getElementById('lognote').textContent='Lost contact with the board; retrying…';setTimeout(poll,4000)});
+}
+function togglePause(){paused=!paused;document.getElementById('pz').textContent=paused?'Resume':'Pause'}
+poll();
+</script>)JS");
+  sendPage(200, o);
+}
+
+static void handleLogText() {
+  if (!requireAuth()) return;
+  uint32_t from = (uint32_t)strtoul(server.arg(F("from")).c_str(), nullptr, 10);
+  String text;
+  uint32_t next = 0, first = 0;
+  logRead(from, text, next, first);
+  server.sendHeader(F("Cache-Control"), F("no-store"));
+  server.sendHeader(F("X-Log-Next"), String((unsigned long)next));
+  server.sendHeader(F("X-Log-First"), String((unsigned long)first));
+  server.sendHeader(F("X-Uptime-Ms"),
+                    String((unsigned long)(esp_timer_get_time() / 1000)));
+  if (server.hasArg(F("download"))) {
+    server.sendHeader(F("Content-Disposition"),
+                      F("attachment; filename=\"caesium-log.txt\""));
+  }
+  server.send(200, F("text/plain; charset=utf-8"), text);
 }
 
 // ---------------------------------------------------------------- serial console
@@ -815,18 +929,18 @@ static void serialConsole() {
       len = 0;
       if (line[0] == '\0') continue;
       if (strcmp(line, "factory-reset") == 0) {
-        Serial.println(F("[CONSOLE] Erasing settings and rebooting..."));
+        Log.println(F("[CONSOLE] Erasing settings and rebooting..."));
         factoryResetSettings();
         scheduleReboot(500);
       } else if (strcmp(line, "reboot") == 0) {
-        Serial.println(F("[CONSOLE] Rebooting..."));
+        Log.println(F("[CONSOLE] Rebooting..."));
         scheduleReboot(500);
       } else if (strcmp(line, "status") == 0) {
         DeviceStatus st;
         getDeviceStatus(st);
-        Serial.println(deviceStatusJson(st));
+        Log.println(deviceStatusJson(st));
       } else {
-        Serial.println(F("[CONSOLE] Commands: status, reboot, factory-reset"));
+        Log.println(F("[CONSOLE] Commands: status, reboot, factory-reset"));
       }
     } else if (len < sizeof(line) - 1) {
       line[len++] = c;
@@ -867,6 +981,8 @@ void startWebServer() {
   server.on("/clients.json", HTTP_GET, handleClients);
   server.on("/clients/clear", HTTP_POST, handleClientsClear);
   server.on("/update", HTTP_POST, handleUpdateDone, handleUpdateUpload);
+  server.on("/logs", HTTP_GET, handleLogsPage);
+  server.on("/log.txt", HTTP_GET, handleLogText);
   server.onNotFound([]() { server.send(404, F("text/plain"), F("Not found")); });
   server.begin();
 

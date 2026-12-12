@@ -15,6 +15,7 @@
 
 #include <ETH.h>
 
+#include "log.h"
 #include "SparkFun_u-blox_GNSS_Arduino_Library.h"
 #include "config.h"
 #include "fallback_ntp.h"
@@ -95,16 +96,16 @@ bool gpsModuleDetected() { return gpsPresent; }
 void onEthEvent(arduino_event_id_t event) {
   switch (event) {
   case ARDUINO_EVENT_ETH_START:
-    Serial.println(F("[ETH] Started"));
+    Log.println(F("[ETH] Started"));
     ETH.setHostname(settings().hostname);
     break;
 
   case ARDUINO_EVENT_ETH_CONNECTED:
-    Serial.println(F("[ETH] Link up"));
+    Log.println(F("[ETH] Link up"));
     break;
 
   case ARDUINO_EVENT_ETH_GOT_IP:
-    Serial.printf("[ETH] Got IP: %s (MAC: %s, %dMbps %s)\n",
+    Log.printf("[ETH] Got IP: %s (MAC: %s, %dMbps %s)\n",
                   ETH.localIP().toString().c_str(), ETH.macAddress().c_str(),
                   ETH.linkSpeed(),
                   ETH.fullDuplex() ? "Full Duplex" : "Half Duplex");
@@ -115,16 +116,16 @@ void onEthEvent(arduino_event_id_t event) {
     startFallbackNtp();
     startWebServer();
     startMqtt();
-    Serial.printf("[WEB] Settings page: http://%s/\n",
+    Log.printf("[WEB] Settings page: http://%s/\n",
                   ETH.localIP().toString().c_str());
     break;
 
   case ARDUINO_EVENT_ETH_DISCONNECTED:
-    Serial.println(F("[ETH] Disconnected"));
+    Log.println(F("[ETH] Disconnected"));
     break;
 
   case ARDUINO_EVENT_ETH_STOP:
-    Serial.println(F("[ETH] Stopped"));
+    Log.println(F("[ETH] Stopped"));
     break;
 
   default:
@@ -137,11 +138,11 @@ void configureTimePulse() {
   UBX_CFG_TP5_data_t tpData;
 
   if (!myGNSS.getTimePulseParameters(&tpData)) {
-    Serial.println(F("[GPS] ERROR: Failed to get TimePulse parameters"));
+    Log.println(F("[GPS] ERROR: Failed to get TimePulse parameters"));
     return;
   }
 
-  Serial.println(F("[GPS] Configuring TimePulse (PPS)..."));
+  Log.println(F("[GPS] Configuring TimePulse (PPS)..."));
 
   tpData.tpIdx = 0; // TIMEPULSE (not TIMEPULSE2)
 
@@ -165,20 +166,20 @@ void configureTimePulse() {
   tpData.flags.bits.syncMode = 0;    // Sync mode
 
   if (myGNSS.setTimePulseParameters(&tpData)) {
-    Serial.println(
+    Log.println(
         F("[GPS] PPS configured: 1Hz after lock, rising edge aligned to ToS"));
   } else {
-    Serial.println(F("[GPS] ERROR: Failed to set TimePulse parameters"));
+    Log.println(F("[GPS] ERROR: Failed to set TimePulse parameters"));
   }
 }
 
 // Detect and configure the GPS module. Returns false if it doesn't answer.
 static bool setupGps() {
-  Serial.println(F("[INIT] Connecting to GPS module..."));
+  Log.println(F("[INIT] Connecting to GPS module..."));
   if (!myGNSS.begin(Serial1)) {
     return false;
   }
-  Serial.println(F("[INIT] GPS module connected via UART"));
+  Log.println(F("[INIT] GPS module connected via UART"));
 
   // Configure UART port for UBX protocol only (disable NMEA for efficiency)
   myGNSS.setUART1Output(COM_TYPE_UBX);
@@ -189,9 +190,9 @@ static bool setupGps() {
   // Register PVT callback — the library calls this when a complete,
   // checksum-verified UBX-NAV-PVT packet has been assembled from UART
   if (myGNSS.setAutoPVTcallbackPtr(&pvtCallback)) {
-    Serial.println(F("[INIT] PVT callback registered"));
+    Log.println(F("[INIT] PVT callback registered"));
   } else {
-    Serial.println(F("[INIT] WARNING: setAutoPVTcallbackPtr failed!"));
+    Log.println(F("[INIT] WARNING: setAutoPVTcallbackPtr failed!"));
   }
 
   // Configure PPS output on GPS module
@@ -205,31 +206,32 @@ void setup() {
   delay(500); // Wait for hardware to stabilize
 
   Serial.begin(115200);
-  Serial.println(F("\n\n========================================"));
-  Serial.println(F("       Caesium GPS Time Server"));
-  Serial.println(F("========================================\n"));
+  logBegin(); // before anything is logged: keeps the previous boot's log
+  Log.println(F("\n\n========================================"));
+  Log.println(F("       Caesium GPS Time Server"));
+  Log.println(F("========================================\n"));
 
   loadSettings();
   const Settings &cfg = settings();
   startOtaHealthCheck();
 
   if (!cfg.gpsEnabled) {
-    Serial.println(F("[INIT] GPS turned off in settings; serving internet "
+    Log.println(F("[INIT] GPS turned off in settings; serving internet "
                      "time only"));
     if (!cfg.fallbackEnabled) {
-      Serial.println(F("[INIT] WARNING: internet fallback is off too, so "
+      Log.println(F("[INIT] WARNING: internet fallback is off too, so "
                        "there is no time source. Fix this on the web page."));
     }
   } else {
     // Initialize GPS via UART (Serial1)
-    Serial.println(F("[INIT] Starting GNSS UART..."));
+    Log.println(F("[INIT] Starting GNSS UART..."));
     Serial1.begin(GPS_BAUD, SERIAL_8N1, GPS_RX_PIN, GPS_TX_PIN);
 
     // Initialize PPS interrupt (harmless if no module is attached yet)
     initGpsTime(PPS_PIN);
 
     if (!setupGps()) {
-      Serial.printf("[INIT] WARNING: GPS module not detected.%s Will look "
+      Log.printf("[INIT] WARNING: GPS module not detected.%s Will look "
                     "for it again every %d s.\n",
                     cfg.fallbackEnabled ? " Serving internet time." : "",
                     GPS_REDETECT_INTERVAL_S);
@@ -241,12 +243,12 @@ void setup() {
   digitalWrite(TIMEBASE_PIN, LOW);
   pinMode(TIMEBASE_PIN_ALT, OUTPUT);
   digitalWrite(TIMEBASE_PIN_ALT, LOW);
-  Serial.printf("[INIT] Time-base validation pulse enabled on GPIO%d and GPIO%d\n",
+  Log.printf("[INIT] Time-base validation pulse enabled on GPIO%d and GPIO%d\n",
                 TIMEBASE_PIN, TIMEBASE_PIN_ALT);
 #endif
 
   // Initialize Ethernet (NTP server starts when we get an IP)
-  Serial.println(F("[INIT] Starting Ethernet..."));
+  Log.println(F("[INIT] Starting Ethernet..."));
   Network.onEvent(onEthEvent);
   ETH.begin();
 
@@ -258,13 +260,13 @@ void setup() {
     if (!dns1.fromString(cfg.dns1)) dns1 = gw;
     dns2.fromString(cfg.dns2); // stays 0.0.0.0 if blank
     if (ETH.config(ip, gw, mask, dns1, dns2)) {
-      Serial.printf("[INIT] Static IP %s, gateway %s\n", cfg.ip, cfg.gateway);
+      Log.printf("[INIT] Static IP %s, gateway %s\n", cfg.ip, cfg.gateway);
     } else {
-      Serial.println(F("[INIT] ERROR: static IP config rejected, using DHCP"));
+      Log.println(F("[INIT] ERROR: static IP config rejected, using DHCP"));
     }
   }
 
-  Serial.println(F("[INIT] Setup complete\n"));
+  Log.println(F("[INIT] Setup complete\n"));
 }
 
 // Report which source is being served, once a minute.
@@ -281,7 +283,7 @@ static void logSourceStatus() {
   }
   FallbackState fb;
   if (getFallbackStateAtomic(fb)) {
-    Serial.printf("[STATUS] GPS %s; serving internet time as stratum %u "
+    Log.printf("[STATUS] GPS %s; serving internet time as stratum %u "
                   "(from %u.%u.%u.%u, sample %lld s old)\n",
                   !settings().gpsEnabled ? "off"
                   : gpsPresent           ? "not locked"
@@ -290,7 +292,7 @@ static void logSourceStatus() {
                   fb.refId[0], fb.refId[1], fb.refId[2], fb.refId[3],
                   (long long)((now - fb.syncedAtUs) / 1000000LL));
   } else {
-    Serial.printf("[STATUS] GPS %s and no internet time yet; clients will "
+    Log.printf("[STATUS] GPS %s and no internet time yet; clients will "
                   "see us as unsynchronized\n",
                   !settings().gpsEnabled ? "off"
                   : gpsPresent           ? "not locked"
@@ -313,7 +315,7 @@ void loop() {
     if (now - lastProbe >= (int64_t)GPS_REDETECT_INTERVAL_S * 1000000LL) {
       lastProbe = now;
       if (setupGps()) {
-        Serial.println(F("[GPS] Module detected, switching to GPS when locked"));
+        Log.println(F("[GPS] Module detected, switching to GPS when locked"));
       }
     }
     vTaskDelay(pdMS_TO_TICKS(100));
@@ -331,7 +333,7 @@ void loop() {
     ppsTriggered = false;
 
     if (!isTimeValid()) {
-      Serial.printf("[PPS] #%lu | Waiting for time sync...\n", ppsCount);
+      Log.printf("[PPS] #%lu | Waiting for time sync...\n", ppsCount);
     } else {
       // Log crystal calibration every 60 seconds
       static uint32_t lastCalibLog = 0;
@@ -340,16 +342,16 @@ void loop() {
         uint32_t cal = getCrystalCalibration();
         if (cal != 0) {
           int32_t driftPpm = (int32_t)cal - 1000000;
-          Serial.printf("[DRIFT] Crystal: %lu us/pps (%+ld ppm)\n",
+          Log.printf("[DRIFT] Crystal: %lu us/pps (%+ld ppm)\n",
                         (unsigned long)cal, (long)driftPpm);
           uint32_t dropped = getDroppedPairingCount();
           if (dropped > 0) {
-            Serial.printf("[PAIRING] %lu publishes dropped (starved across a "
+            Log.printf("[PAIRING] %lu publishes dropped (starved across a "
                           "second boundary)\n",
                           (unsigned long)dropped);
           }
 #ifdef TIMEBASE_PULSE
-          Serial.printf("[TIMEBASE] %lu pulses emitted on GPIO%d+%d\n",
+          Log.printf("[TIMEBASE] %lu pulses emitted on GPIO%d+%d\n",
                         (unsigned long)timebasePulseCount, TIMEBASE_PIN,
                         TIMEBASE_PIN_ALT);
 #endif
@@ -370,7 +372,7 @@ void loop() {
       if (li <= 2) {
         setLeapIndicator(li);
         if (li > 0) {
-          Serial.printf("[LEAP] Warning: leap second %s in %ld seconds\n",
+          Log.printf("[LEAP] Warning: leap second %s in %ld seconds\n",
                         li == 1 ? "insert" : "delete", (long)timeToEvent);
         }
       }
