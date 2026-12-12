@@ -4,6 +4,7 @@
 
 #include "fallback_ntp.h"
 #include "log.h"
+#include "gps_diag.h"
 #include "gps_time.h"
 #include "config.h"
 #include "ntp.h"
@@ -34,6 +35,7 @@ void getDeviceStatus(DeviceStatus &st) {
 
   st.gpsEnabled = cfg.gpsEnabled;
   st.gpsDetected = gpsModuleDetected();
+  st.gpsDiag = st.gpsDetected ? "" : gpsDiagSummary();
   st.gpsLocked = isTimeValid();
   int64_t lastPvt;
   getGpsReceiverInfo(st.gpsFix, st.gpsSats, lastPvt);
@@ -148,6 +150,7 @@ String deviceStatusJson(const DeviceStatus &st) {
   jsonStr(o, "ip", st.ip);
   jsonStr(o, "mac", st.mac);
   jsonStr(o, "reset_reason", st.resetReason);
+  jsonStr(o, "gps_diag", st.gpsDiag);
   jsonNum(o, "uptime_s", st.uptimeS);
   jsonNum(o, "ntp_responses", st.ntpResponses);
   jsonNum(o, "ntp_clients", st.ntpClients);

@@ -277,7 +277,7 @@ static void renderMain(const char *message, bool isError,
          "<div><div class=\"k\">Internet upstream</div><div class=\"v\" id=\"s_up\">&hellip;</div></div>"
          "<div><div class=\"k\">MQTT</div><div class=\"v\" id=\"s_mqtt\">&hellip;</div></div>"
          "<div><div class=\"k\">NTP replies / uptime</div><div class=\"v\" id=\"s_up2\">&hellip;</div></div>"
-         "</div></section>");
+         "</div><p class=\"hint\" id=\"s_gpsdiag\" style=\"display:none\"></p></section>");
 
   o += F("<form method=\"post\" action=\"/save\" autocomplete=\"off\">");
   hiddenToken(o);
@@ -435,6 +435,7 @@ function poll(){fetch('/status.json',{cache:'no-store'}).then(r=>r.json()).then(
 set('s_src',{gps:'GPS',internet:'Internet',unsynchronized:'Not synced'}[s.source]||s.source,s.source=='gps'?'ok':s.source=='internet'?'warn':'bad');
 set('s_str',s.stratum?String(s.stratum):'—');
 set('s_gps',!s.gps_enabled?'Off':!s.gps_detected?'Not detected':s.gps_locked?'Locked, '+s.gps_satellites+' sats':s.gps_fix+', '+s.gps_satellites+' sats',s.gps_locked?'ok':s.gps_enabled?'warn':'');
+var gd=document.getElementById('s_gpsdiag');gd.textContent=s.gps_diag?'GPS wiring check: '+s.gps_diag:'';gd.style.display=s.gps_diag?'':'none';
 set('s_up',!s.fallback_enabled?'Off':s.fallback_valid?s.upstream+' ('+s.upstream_delay_ms+' ms)':'No sample yet',s.fallback_valid?'':'warn');
 set('s_mqtt',!s.mqtt_enabled?'Off':s.mqtt_connected?'Connected':'Not connected',s.mqtt_enabled?(s.mqtt_connected?'ok':'bad'):'');
 var u=s.uptime_s,d=Math.floor(u/86400),h=Math.floor(u%86400/3600),m=Math.floor(u%3600/60);

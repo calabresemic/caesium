@@ -147,6 +147,7 @@ A 28.8-day soak (4119 samples) showed no loss of sync, and left one puzzle: Caes
 - Crystal drift is measured against PPS and compensated in sub-second interpolation
 - Without hardware MAC-layer timestamping, expect ~1-3ms offset on wired LAN. Measured more carefully since: the device's own contribution is bounded at **0.25 ms** by `|bias| <= delay/2`, and its time base tracks its own PPS to **5 µs**. Most of what you see beyond that is the network path, not the device
 - GPS UART runs at 38400 baud (the M9 and M10 default), UBX protocol only
+- If the module doesn't answer, the firmware checks the two UART wires and says why on the Logs page and in the status box (`[GPSDIAG]` lines): no signal, TX and RX swapped, a broken ESP TX wire, or a different baud rate (which it then switches to)
 - The module is configured through the u-blox Configuration Interface (VALGET/VALSET). M10 modules dropped the legacy UBX-CFG-PRT/TP5 messages, which is why the firmware uses the v3 SparkFun library
 - I saw pretty high variability on wireless connections. Since resolved: it is the network, not the firmware. Measuring the same device over Wi-Fi vs wired gives offset sd 0.901 ms vs 0.207 ms and a delay floor of 2.80 ms vs 1.05 ms, while the device-side processing time (T3-T2) reads an identical ~26 µs on both. Use a wired client for anything you intend to trust.
 

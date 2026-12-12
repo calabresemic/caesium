@@ -17,6 +17,7 @@
 #include <ETH.h>
 
 #include "log.h"
+#include "gps_diag.h"
 #include <SparkFun_u-blox_GNSS_v3.h>
 #include "config.h"
 #include "fallback_ntp.h"
@@ -90,6 +91,9 @@ static bool ntpServerStarted = false;
 
 // True once the GPS module has answered and been configured
 static bool gpsPresent = false;
+
+// UART baud rate in use; changes if the diagnosis hears the module at another
+static uint32_t gpsBaud = GPS_BAUD;
 
 bool gpsModuleDetected() { return gpsPresent; }
 
@@ -192,6 +196,18 @@ static bool setupGps() {
   return true;
 }
 
+// setupGps(), and if the module doesn't answer, work out why from the wires
+// (logged as [GPSDIAG]). If it is heard at another baud rate, retry at that.
+static bool findGps() {
+  if (setupGps()) return true;
+  uint32_t heard = gpsDiagnoseUart(GPS_RX_PIN, GPS_TX_PIN, gpsBaud);
+  if (heard && heard != gpsBaud) {
+    gpsBaud = heard;
+    return setupGps();
+  }
+  return false;
+}
+
 void setup() {
   delay(500); // Wait for hardware to stabilize
 
@@ -215,12 +231,12 @@ void setup() {
   } else {
     // Initialize GPS via UART (Serial1)
     Log.println(F("[INIT] Starting GNSS UART..."));
-    Serial1.begin(GPS_BAUD, SERIAL_8N1, GPS_RX_PIN, GPS_TX_PIN);
+    Serial1.begin(gpsBaud, SERIAL_8N1, GPS_RX_PIN, GPS_TX_PIN);
 
     // Initialize PPS interrupt (harmless if no module is attached yet)
     initGpsTime(PPS_PIN);
 
-    if (!setupGps()) {
+    if (!findGps()) {
       Log.printf("[INIT] WARNING: GPS module not detected.%s Will look "
                     "for it again every %d s.\n",
                     cfg.fallbackEnabled ? " Serving internet time." : "",
@@ -304,7 +320,7 @@ void loop() {
     int64_t now = esp_timer_get_time();
     if (now - lastProbe >= (int64_t)GPS_REDETECT_INTERVAL_S * 1000000LL) {
       lastProbe = now;
-      if (setupGps()) {
+      if (findGps()) {
         Log.println(F("[GPS] Module detected, switching to GPS when locked"));
       }
     }

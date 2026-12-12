@@ -10,6 +10,7 @@ struct DeviceStatus {
 
   bool gpsEnabled;        // setting
   bool gpsDetected;       // module answered on the UART
+  const char *gpsDiag;    // wiring diagnosis when not detected ("" if none)
   bool gpsLocked;         // PPS + time paired and fresh (serving GPS time)
   uint8_t gpsFix;         // u-blox fix type from the last PVT
   uint8_t gpsSats;        // satellites used
