@@ -11,6 +11,7 @@
  *   POST /clients/clear empty the client list
  *   POST /update       firmware upload (multipart; token in the query string)
  *   GET  /logs         log viewer (this boot + the previous boot's tail)
+ *   GET  /favicon.svg  tab icon (also /favicon.ico; no auth)
  *   GET  /log.txt      log text from byte offset ?from= (X-Log-Next header)
  *
  * Authentication is HTTP Basic, user "admin", password checked against a
@@ -67,6 +68,7 @@ static const char PAGE_HEAD[] PROGMEM = R"HTML(<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Caesium Time Server</title>
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <style>
 :root{--bg:#f6f7f9;--card:#fff;--fg:#1d2330;--mute:#667085;--line:#e4e7ec;--acc:#2f6fdb;--ok:#13804b;--warn:#b54708;--bad:#b42318}
 @media (prefers-color-scheme:dark){:root{--bg:#111418;--card:#1a1f26;--fg:#e6e9ef;--mute:#98a2b3;--line:#2b323c;--acc:#6ea0ff;--ok:#47cd89;--warn:#fdb022;--bad:#f97066}}
@@ -106,6 +108,21 @@ pre.log{margin:0;max-height:70vh;overflow:auto;background:var(--bg);border:1px s
 details summary{cursor:pointer;color:var(--mute)}input[type=file]{font:inherit;margin:4px 0}
 </style></head><body><main>
 )HTML";
+
+// Clock face on the accent blue. Served without auth so the browser tab gets
+// it on the sign-in prompt too; also answers /favicon.ico for old habits.
+static const char FAVICON_SVG[] PROGMEM =
+    "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 32 32\">"
+    "<rect width=\"32\" height=\"32\" rx=\"7\" fill=\"#2f6fdb\"/>"
+    "<circle cx=\"16\" cy=\"16\" r=\"10\" fill=\"none\" stroke=\"#fff\" "
+    "stroke-width=\"2.5\"/><path d=\"M16 10v6l4 3\" fill=\"none\" "
+    "stroke=\"#fff\" stroke-width=\"2.5\" stroke-linecap=\"round\" "
+    "stroke-linejoin=\"round\"/></svg>";
+
+static void handleFavicon() {
+  server.sendHeader(F("Cache-Control"), F("max-age=604800"));
+  server.send_P(200, "image/svg+xml", FAVICON_SVG);
+}
 
 static const char PAGE_TAIL[] PROGMEM = "</main></body></html>";
 
@@ -1010,6 +1027,8 @@ void startWebServer() {
   server.on("/update", HTTP_POST, handleUpdateDone, handleUpdateUpload);
   server.on("/logs", HTTP_GET, handleLogsPage);
   server.on("/log.txt", HTTP_GET, handleLogText);
+  server.on("/favicon.svg", HTTP_GET, handleFavicon);
+  server.on("/favicon.ico", HTTP_GET, handleFavicon);
   server.onNotFound([]() { server.send(404, F("text/plain"), F("Not found")); });
   server.begin();
 
